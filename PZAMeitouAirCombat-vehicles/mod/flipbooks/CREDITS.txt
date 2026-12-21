@@ -1,0 +1,23 @@
+Stobe's Foundry by PZA: flipbook sheets
+
+explosion01_nofire_5x5.tga  Unity Labs Paris, "Explosion01-nofire" flipbook (5 x 5 frames), VFX Image Sequences & Flipbooks.
+fireball01_8x8.tga          Unity Labs Paris, "FireBall01" flipbook (8 x 8 frames), same pack.
+
+Licence: CC0 1.0 (public domain dedication), as stated on the Unity Labs page for the pack:
+https://unity.com/blog/engine-platform/free-vfx-image-sequences-flipbooks
+Unchanged from the downloaded files (only renamed).
+
+Downloaded 2026-12-13 from https://unity3d.com/files/labs/downloads/vfx/assets01/<Name>/<Name>-flipbooks.zip (all five CC0 zips;
+entries checked: flat names, no paths). sha256:
+  ada1640da1421a9861740ff6377a84bfa5fd7774d093ae24851849059e623dd4  Explosion01-nofire-flipbooks.zip        (shipped: its .tga)
+  f60de3f2ce56f941d6f089ea4ea93e3ae51c63fac84c1aa0d6615022f8647010  FireBall01-flipbooks.zip                (shipped: its .tga)
+  04007bd02ee96b86eb898a08b99ae0bc70b225e5737060b6d68552cd340ddee6  Explosion01-light-nofire-flipbooks.zip  (not shipped)
+  1426be2dcfc9008b8b8f0c7d54a241da3f611725aa3c84fc33f919f56036f538  Explosion02-flipbooks.zip               (not shipped)
+  f9bdc88948ff18a7d3e6332b68f2f2ff17e9a64c6feb821e05388f4f23dbcff0  WispySmoke01-flipbooks.zip              (not shipped; for the lingering smoke, stage 5)
+Shipped files:
+  42199142b9319ad2db2541920da8acd220f8aa9af9a2c96c9340e1d4dc5ca043  explosion01_nofire_5x5.tga
+  74eaf8aea246368edc30abd5fdc29db3e12b0275a0de7490020ea004d1b23d43  fireball01_8x8.tga
+
+0.17.3: explosion02hd_5x5.tga   Unity Labs Paris, "Explosion02HD" flipbook (5 x 5 frames, 2048 x 2048), same pack, CC0 1.0. Unchanged (renamed).
+  e50413b9b7adaf2b85ee81c25fcf8e6ee9365e9912f2fa6b35875e25d5ddf3e6  Explosion02HD-flipbooks.zip (downloaded 2026-12-13, entries flat, no paths)
+  e28984891a0d9cdd91da7542b1c56906f6d5f822125a6321f85a43a4faf69357  explosion02hd_5x5.tga

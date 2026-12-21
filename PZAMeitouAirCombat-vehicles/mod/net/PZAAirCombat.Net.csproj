@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Stobe's Foundry by PZA: the multiplayer registrations (author PZA, GPLv3 or later). Built by ..\build.ps1 against a Meitou with
+       code-mod API 9 (-p:MeitouDir=...) and the mod DLL just built (-p:ModDll=...). Never in meitou.json "assemblies". -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <AssemblyName>PZAAirCombat.Net</AssemblyName>
+    <RootNamespace>PZA.AirCombat.Meitou.Net</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Version>0.17.40</Version>
+    <Authors>PZA</Authors>
+    <Company>PZA</Company>
+    <Product>Stobe's Foundry by PZA</Product>
+    <Copyright>PZA, GPLv3 or later</Copyright>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildProjectDirectory)=PZAMeitouAirCombat/mod/net</PathMap>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="MeitouClient"><HintPath>$(MeitouDir)\MeitouClient.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Meitou.Simulation"><HintPath>$(MeitouDir)\Meitou.Simulation.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Meitou.Core"><HintPath>$(MeitouDir)\Meitou.Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Meitou.Data"><HintPath>$(MeitouDir)\Meitou.Data.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="PZAAirCombat.Meitou"><HintPath>$(ModDll)</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

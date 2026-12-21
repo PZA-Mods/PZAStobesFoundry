@@ -1,0 +1,14 @@
+# Stobe's Foundry: Vest run cue sheet (Shift + - / Shift + Numpad-, works with F7 HUD hidden)
+# Edit anytime: reloaded fresh each time you start the sequence. Never auto-loops after finishing.
+# Acts for the character you steer (the first selected one, as WASD & Controller Support steers it).
+# Verbs: plant remote | plant pressure | plant timer 10 | plant mine, detonate last | detonate all, vest,
+# or any "air ..." console line (air cam big). A line with no number runs on its press, then waits for the next one.
+
+# Press 1: plant an on-command IED at your feet (as right-click "Plant an IED: on command"); walk away from it
+plant remote
+
+# Press 2: set that IED off (the newest on-command IED in the world)
+detonate last
+
+# Press 3: set off the Tactical IED Vest you wear (as guns window > IED VEST > Detonate: kill cam and all)
+vest

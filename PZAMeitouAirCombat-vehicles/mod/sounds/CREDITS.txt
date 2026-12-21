@@ -1,0 +1,25 @@
+Stobe's Foundry by PZA (was PZA's Air Combat for Meitou): recorded sounds
+
+These WAV files are NOT under the mod's GPLv3. They ship only inside this mod, which plays them with its guns, and may not be sold or handed
+on as stand-alone sound files.
+
+Edits by PZA, 2026-12-04: mixed to mono, 44.1 kHz 16-bit PCM, loudness evened to -18 LUFS (true peak -1.5 dB), faded out at the end.
+
+| File | From | Licence | Plays for |
+|---|---|---|---|
+| flak_fire.wav  | Pixabay, universfield, "cannon shot" (352459) | Pixabay Content License (https://pixabay.com/service/terms/): free to use and adapt, no attribution required | a flak gun firing |
+| flak_burst.wav | Pixabay, freesound_community, "antiair" (85147) | Pixabay Content License, as above | a flak shell bursting |
+| blast_big.wav  | SFX Engine public library, artillery (se_44ii2vcub6yrkxt7; https://sfxengine.com/sound-effects/artillery) | SFX Engine terms of service (https://sfxengine.com/terms-of-service, read 2026-12-04): royalty-free, commercial use allowed, no attribution asked; not to be redistributed as standalone files. The terms are written for generated sounds; written confirmation for library sounds is asked of support@sfxengine.com before any public release | a missile warhead; a catapult stone landing (quieter) |
+| blast_near_debris.wav | Pixabay, Dragon Studio, "explosion with debris" (494320) | Pixabay Content License, as above | a blast close to the camera |
+| blast_near_loud.wav | Pixabay, Dragon Studio, "loud explosion" (425457) | Pixabay Content License, as above | a blast close to the camera (second take) |
+| blast_mid_massive.wav | Pixabay, Dragon Studio, "massive explosion 2" (397983) | Pixabay Content License, as above | a blast at middle distance |
+| blast_mid_fx.wav | Pixabay, SoundReality, "explosion fx" (343683) | Pixabay Content License, as above | a blast at middle distance (second take) |
+| blast_far_rumble.wav | Pixabay, Wings_of_Freedom, "bomb explosion" (469038), low-passed at 350 Hz by PZA | Pixabay Content License, as above | a far blast, heard late |
+| blast_far_thump.wav | Pixabay, freesound_community, "explosion" (42132), low-passed at 450 Hz by PZA | Pixabay Content License, as above | a far blast, heard late (second take) |
+| countdown_beeps.wav | Pixabay, freesound_community, "bomb countdown beeps" (6868) | Pixabay Content License, as above | a timer charge's last seconds |
+
+Edits by PZA, 2026-12-11 (the seven clips above): mono, 44.1 kHz 16-bit PCM, loudness evened to -16 LUFS (true peak -1.5 dB), faded out at the end.
+
+| File | From | Licence | Plays for |
+|---|---|---|---|
+| carbine_fire.wav | an M1 Carbine firing (file "8d82b5_M1_Carbine_Firing_Sound_Effect.mp3"), picked by PZA 2026-12-12; edited by PZA: lead silence trimmed, mono, 44.1 kHz 16-bit PCM, loudness evened (true peak -1.5 dB, -19 LUFS), faded out at 1.15-1.4 s | NOT YET KNOWN: the clip's source and licence must be found and cleared before any public release of a build that ships it | the Scrap Carbine firing |

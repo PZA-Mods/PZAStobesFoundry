@@ -1,0 +1,602 @@
+// PZA's Air Combat for Meitou: the flak cannon (model made with Meshy for PZA; textures and meshes PZA's). Author: PZA.
+// Meitou reads a moving mod mesh's sub-mesh script material: the first pass's diffuse texture (MaterialResolver.FromScript).
+material PZA_AirCombat_Flak
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_flak_cannon.dds
+			}
+		}
+	}
+}
+
+// The IEDs (Meshy models made for PZA from PZA's concept sheets): a keg (timer / on command) and a pressure plate buried in sand.
+material PZA_AirCombat_IedKeg
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_ied_keg.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_IedBuried
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_ied_buried.dds
+			}
+		}
+	}
+}
+
+// Artillery (0.4): Stobe's Foundry field gun and howitzer (Meshy models from PZA's sheets; the wheels made true from the drawings).
+material PZA_AirCombat_ArtyCarriage
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_arty_carriage.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_FieldBarrel
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_field_barrel.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_FieldRecoil
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_field_recoil.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_HowBarrel
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_how_barrel.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_HowRecoil
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_how_recoil.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_ArtyWheel
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_arty_wheel.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_ArtyHandwheel
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_arty_handwheel.dds
+			}
+		}
+	}
+}
+
+
+// The rocket (0.5): Stobe's Foundry's seeking rocket, a Meshy model from PZA's sheet.
+material PZA_AirCombat_Rocket
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_rocket.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_Rack
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_rack.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_CatapultFrame
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_catapult_frame.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_CatapultArm
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_catapult_arm.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_Aim
+{
+	technique
+	{
+		pass
+		{
+			ambient 1 1 1 1
+			diffuse 1 1 1 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_aim_ring.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_AimFar
+{
+	technique
+	{
+		pass
+		{
+			ambient 1 1 1 1
+			diffuse 1 1 1 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_aim_ring_far.dds
+			}
+		}
+	}
+}
+
+// 0.14.3: the guns' rounds in flight (tools/art/build_shells.py, PZA's): the field and howitzer shells, the catapult's stone.
+material PZA_AirCombat_Shell
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_shell.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_Stone
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_stone.dds
+			}
+		}
+	}
+}
+material PZA_AirCombat_Silo
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+			cull_hardware none
+
+			texture_unit diffuseMap
+			{
+				texture pza_silo.dds
+			}
+		}
+	}
+}
+
+// Behemoth (Stobe): calibrated Kenshi weathered desert-tan / seafoam-teal / rust steel (pza_behemoth.dds).
+material PZA_AirCombat_Behemoth
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+			cull_hardware none
+
+			texture_unit diffuseMap
+			{
+				texture pza_behemoth.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_Drone
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_drone.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_Rubble
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_rubble.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_SantaHat
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_santa_hat.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_SantaSleigh
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_santa_sleigh.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_ChristmasBurst
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_christmas_burst.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_Rpg
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_rpg.dds
+			}
+		}
+	}
+}
+
+material PZA_AirCombat_Rail
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_rail.dds
+			}
+		}
+	}
+}
+
+material pza_frac_wall
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_frac_wall.dds
+			}
+		}
+	}
+}
+
+material pza_vf_turret
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_vf_turret.dds
+			}
+		}
+	}
+}
+
+material pza_orbital_eye
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.65 0.65 0.65 1
+			diffuse 0.72 0.72 0.72 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_orbital_eye.dds
+			}
+		}
+	}
+}
+
+material pza_mine
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_mine.dds
+			}
+		}
+	}
+}
+
+material pza_treb
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_treb.dds
+			}
+		}
+	}
+}
+
+material pza_tunnel
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_tunnel.dds
+			}
+		}
+	}
+}

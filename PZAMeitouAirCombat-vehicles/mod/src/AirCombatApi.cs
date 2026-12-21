@@ -1,0 +1,328 @@
+// PZA's Air Combat for Meitou. Author: PZA. Licence: GPLv3 or later.
+// AirCombatApi: the public door for other mods (first caller: PZA's WASD & Controller Support, its Gun view). Found by type name
+// "PZA.AirCombat.Meitou.AirCombatApi" (static class); neither mod references the other. Every member takes and returns only CharacterId, int,
+// float, bool and System.Numerics.Vector3. Members are only ever added, never renamed or removed: read Version first. Safe from any thread,
+// never throws; meant to be called once per simulation tick (WASD: Driver.OnTick).
+//
+// Conventions: positions in world units (10 to the metre) in the same frame as CharacterSnapshot.Position; yaw and pitch in radians, yaw with
+// the character's facing convention (F169: yaw 0 faces +Z, a yaw faces (sin yaw, cos yaw) on X / Z), pitch above the horizon. Reads come from
+// the last published snapshot (AirView), one tick old at most. Aim / Fire / Leave are queued and applied at the next tick's Inputs.
+//
+// Version 1 (2026-12-04): Manning, MountPose, MountLimits, Aim (a hold that lapses after Mounts.HoldTicks = 30 ticks without a call, then the
+// gun's own aim takes over again), Fire (false while reloading), Reload, HitChance, LeadPoint, Leave.
+using System.Collections.Concurrent;
+using System.Numerics;
+using Meitou.Simulation;
+
+namespace PZA.AirCombat.Meitou;
+
+public static class AirCombatApi
+{
+    /// <summary>The contract version (9: Behemoth mounted weapons radial & crosshair fire; 8: CarbineFireRay; 4: Scrap Carbine; 3: OnSpot; 2: Aiming).</summary>
+    public const int Version = 9;
+
+    /// <summary>Version 8 (2026-12-14, the user: "did we 'zero' it ... Because the aim feels weird"): CarbineFire with the crosshair's ray instead
+    /// of a point: <paramref name="eye"/> the camera's position, <paramref name="forward"/> the crosshair's direction from it. The Foundry finds
+    /// the point in the world (every body's hull but the shooter's, the ground) and fires from the muzzle straight to it, so the round lands on
+    /// the crosshair at any range. Same refusals as CarbineFire.</summary>
+    public static bool CarbineFireRay(CharacterId id, Vector3 eye, Vector3 forward, bool ads)
+    {
+        if (CarbineOf(id) is { Held: true } c && (c.Reload > 0f || c.Cycle > 0f))
+        {
+            Counters.Add(c.Reload > 0f ? "api.carbine.refused.reloading" : "api.carbine.refused.cycling");
+            return false;
+        }
+        Counters.Add("api.carbine.fire_ray");
+        return QueueCarbine(new CarbineAsk("fire", id, default, ads) { Eye = eye, Forward = forward, HasRay = true });
+    }
+
+    /// <summary>Version 7 (2026-12-14): Settings > Mods "Carbine full auto": a view keeps calling CarbineFire every tick while fire is held; the
+    /// Foundry fires at the feel's time between shots (CarbineFire returns false in between). Off: one round a press.</summary>
+    public static bool CarbineFullAuto => AirSettings.Now.CarbineFullAuto;
+
+    /// <summary>Version 5 (2026-12-13, PZA's Motor Pool's gun trucks): a gun of <paramref name="kind"/> ("flak", "field", "howitzer",
+    /// "catapult" or "rocket") rides VehicleFramework vehicle <paramref name="vehicleId"/>: it stands at <paramref name="localOffset"/> in the
+    /// vehicle's frame (u, +Z forward) facing <paramref name="localYaw"/> (radians, 0 = the vehicle's forward), and its gunner is whoever sits
+    /// in seat <paramref name="seat"/> (the framework holds them). The same vehicle and seat again return the gun already there. Not saved:
+    /// call it after every load and when the vehicle appears. The gun leaves the world with its vehicle. Call from a world system's serial
+    /// phase (SlowWorld), on the world's own machine. Returns the gun's mount id, 0 when refused (no such kind or vehicle, too many guns).</summary>
+    public static int AttachMount(string kind, int vehicleId, int seat, Vector3 localOffset, float localYaw)
+    {
+        try
+        {
+            GunKind? k = (kind ?? "").Trim().ToLowerInvariant() switch
+            {
+                "flak" => GunKind.Flak, "field" => GunKind.Field, "howitzer" => GunKind.Howitzer, "catapult" => GunKind.Catapult, "rocket" or "rockets" => GunKind.Rocket, _ => null,
+            };
+            return k is { } gk && AirSystem.Current is { } air ? air.AttachMount(gk, vehicleId, seat, localOffset, localYaw) : 0;
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            Log.Exception("AirCombatApi.AttachMount", e);
+            return 0;
+        }
+    }
+
+    /// <summary>Version 5: the gun <paramref name="mountId"/> leaves its vehicle and the world. False when it is no vehicle's gun.</summary>
+    public static bool DetachMount(int mountId)
+    {
+        try { return AirSystem.Current?.DetachMount(mountId) ?? false; }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            Log.Exception("AirCombatApi.DetachMount", e);
+            return false;
+        }
+    }
+
+    internal static volatile bool AimingNow;
+
+    /// <summary>Version 2 (2026-12-08, user: "Shell here ... put me into 3rd/1st person mode and wouldn't let me mark a location"): true while the
+    /// player is choosing a spot to shell. A view that follows a gunner (WASD's Gun view) stays out of the way until it is over.</summary>
+    public static bool Aiming => AimingNow;
+
+    /// <summary>The last view AirSystem published (null before the first world tick).</summary>
+    internal static volatile AirView? Latest;
+
+    static readonly ConcurrentQueue<MountAsk> s_asks = new();
+    const int MaxAsks = 256;
+
+    /// <summary>True while <paramref name="id"/> mans a flak mount; <paramref name="mount"/> is its number (0 when not).</summary>
+    public static bool Manning(CharacterId id, out int mount)
+    {
+        mount = 0;
+        if (Latest is not { } v) return false;
+        foreach (var m in v.Mounts)
+            if (!m.Gunner.IsNone && m.Gunner == id)
+            {
+                mount = m.Id;
+                return true;
+            }
+        return false;
+    }
+
+    /// <summary>Version 3 (2026-12-09, user: the gunner "will just man the gun ... and then it does nothing unless you fire"): true while the gun has
+    /// a spot order. The gun then shells the spot by itself; a view that holds the gun's aim (WASD's Gun view) would take that from it, so it stays out.</summary>
+    public static bool OnSpot(int mount) => Find(mount) is { HasSpot: true };
+
+    /// <summary>The gun's pivot (the breech, Mounts.Muzzle over the mount's floor) and the barrels' yaw and pitch now. False: no such mount.</summary>
+    public static bool MountPose(int mount, out Vector3 pivot, out float yaw, out float pitch)
+    {
+        (pivot, yaw, pitch) = (default, 0f, 0f);
+        if (Find(mount) is not { } m) return false;
+        float lift = m.Kind == GunKind.Flak && m.Vehicle > 0 ? Mounts.Muzzle * AirFrame.VehicleFlakScale : Mounts.Muzzle;
+        (pivot, yaw, pitch) = (m.At + new Vector3(0, lift, 0), m.AimYaw, m.Pitch);
+        return true;
+    }
+
+    /// <summary>The gun's arc: yaw all the way round (-pi to pi), pitch -5 to 85 degrees. False: no such mount.</summary>
+    public static bool MountLimits(int mount, out float yawMin, out float yawMax, out float pitchMin, out float pitchMax)
+    {
+        (yawMin, yawMax, pitchMin, pitchMax) = (MountAim.YawMin, MountAim.YawMax, MountAim.PitchMin, MountAim.PitchMax);
+        return Find(mount) is not null;
+    }
+
+    /// <summary>The player aims the gun at (yaw, pitch), clamped to the arc. Call every tick: the hold lapses after 30 ticks without a call and
+    /// the gun's own aim (and its own fire) take over again. False: no such manned mount, or non-finite angles.</summary>
+    public static bool Aim(int mount, float yaw, float pitch)
+    {
+        var m = Find(mount);
+        var why = HandRules.Aim(m is not null, m is { Gunner.IsNone: false }, MountAim.Clamp(yaw, pitch) is not null, s_asks.Count, MaxAsks);
+        if (why != HandRefusal.None) return Refuse("aim", why, mount);
+        return Queue(new MountAsk("aim", mount, yaw, pitch, default));
+    }
+
+    /// <summary>One flak shell along the held aim (its timer set on the flyer nearest the aim line). False while reloading, or no such manned
+    /// mount. Only while the aim is held (the gun's own fire is automatic otherwise).</summary>
+    public static bool Fire(int mount)
+    {
+        var m = Find(mount);
+        var why = HandRules.Fire(m is not null, m is { Gunner.IsNone: false }, m?.Reload ?? 0f, s_asks.Count, MaxAsks);
+        if (why != HandRefusal.None) return Refuse("fire", why, mount);
+        Counters.Add("api.fire.queued");
+        return Queue(new MountAsk("fire", mount, 0, 0, default));
+    }
+
+    /// <summary>The reload still to go, 0 (ready) to 1 (just fired), for a reload ring. 0 for no such mount.</summary>
+    public static float Reload(int mount) => Find(mount) is { } m ? Math.Clamp(m.Reload / Mounts.Reload, 0f, 1f) : 0f;
+
+    /// <summary>The closed-form chance a shell bursts within reach of the current target (C8), 0 to 1; 0 with no target.</summary>
+    public static float HitChance(int mount) => Find(mount) is { } m && float.IsFinite(m.Chance) ? Math.Clamp(m.Chance, 0f, 1f) : 0f;
+
+    /// <summary>The predicted burst point on the current target (where a shell from the gun would meet it), when there is a target.</summary>
+    public static bool LeadPoint(int mount, out Vector3 point)
+    {
+        point = default;
+        if (Find(mount) is not { HasLead: true } m) return false;
+        point = m.Lead;
+        return true;
+    }
+
+    /// <summary><paramref name="id"/> leaves the gun it mans (the gun's own "Leave the flak gun"). False: it mans none.</summary>
+    public static bool Leave(CharacterId id)
+    {
+        if (!Manning(id, out _)) return Refuse("leave", HandRefusal.NoGunner, 0);
+        return Queue(new MountAsk("leave", 0, 0, 0, id));
+    }
+
+    /// <summary>A refused ask: counted, said once in the log, false.</summary>
+    static bool Refuse(string verb, HandRefusal why, int mount)
+    {
+        Log.Refused(HandRules.Rule(verb, why), HandRules.Say(verb, why, mount));
+        return false;
+    }
+
+    #region Scrap Carbine (version 4, 0.14.0)
+
+    static readonly ConcurrentQueue<CarbineAsk> s_carbine = new();
+
+    /// <summary>Version 4 (2026-12-12): a view that may fire <paramref name="id"/>'s Scrap Carbine calls this every tick (it lapses 30 ticks
+    /// after the last call); <paramref name="ads"/>: aiming down the sights now. Its state then shows in <see cref="CarbineState"/>.</summary>
+    public static bool CarbineWatch(CharacterId id, bool ads) => QueueCarbine(new CarbineAsk("watch", id, default, ads));
+
+    /// <summary>One press of the trigger: a round toward <paramref name="aimPoint"/> (world units; the shooter turns to it), with the tighter
+    /// spread when <paramref name="ads"/>. Refused (counted, false) while a round is being chambered or a magazine goes in; a press on an empty
+    /// magazine reloads it. Applied at the next tick.</summary>
+    public static bool CarbineFire(CharacterId id, Vector3 aimPoint, bool ads)
+    {
+        if (CarbineOf(id) is { Held: true } c && (c.Reload > 0f || c.Cycle > 0f))
+        {
+            Counters.Add(c.Reload > 0f ? "api.carbine.refused.reloading" : "api.carbine.refused.cycling");
+            return false;
+        }
+        Counters.Add("api.carbine.fire");
+        return QueueCarbine(new CarbineAsk("fire", id, aimPoint, ads));
+    }
+
+    /// <summary>A magazine goes in now (when it is not full and Scrap Rounds are carried).</summary>
+    public static bool CarbineReload(CharacterId id) => QueueCarbine(new CarbineAsk("reload", id, default, false));
+
+    /// <summary>Version 6 (2026-12-14, user: in 3rd person "right-click doesn't aim right", "they can shoot backwards"): CarbineWatch with the
+    /// crosshair's point, called every tick instead of it. While the carbine is up (<paramref name="ads"/>, or a shot or a press in the last
+    /// 1.5 s) the shooter turns toward <paramref name="aimPoint"/> (720 degrees a second) and holds the carbine in hand; a moving shooter keeps
+    /// its running legs. CarbineFire fires only within 60 degrees of where the shooter faces; a press outside turns it there first (with
+    /// CarbineWatch too). A view that faces the shooter to the crosshair itself (WASD 0.13) keeps CarbineWatch: the Foundry then turns it only
+    /// after a press outside the cone.</summary>
+    public static bool CarbineAim(CharacterId id, Vector3 aimPoint, bool ads) => QueueCarbine(new CarbineAsk("aim", id, aimPoint, ads));
+
+    /// <summary>The watched Scrap Carbine of <paramref name="id"/>: rounds in the magazine, its size, the magazine change still to go (1 just
+    /// begun, 0 none) and the next round's chambering left (1 just fired, 0 ready), no Scrap Rounds carried. False: not held (or not watched).</summary>
+    public static bool CarbineState(CharacterId id, out int rounds, out int magazine, out float reload, out float cycle, out bool noAmmo)
+    {
+        (rounds, magazine, reload, cycle, noAmmo) = (0, CarbineRules.Magazine, 0f, 0f, false);
+        if (CarbineOf(id) is not { Held: true } c) return false;
+        (rounds, magazine, reload, cycle, noAmmo) = (c.Rounds, c.Magazine, c.Reload, c.Cycle, c.NoAmmo);
+        return true;
+    }
+
+    static CarbineView? CarbineOf(CharacterId id)
+    {
+        if (Latest is not { } v) return null;
+        foreach (var c in v.Carbines)
+            if (c.Id == id) return c;
+        return null;
+    }
+
+    static bool QueueCarbine(CarbineAsk a)
+    {
+        if (a.Id.IsNone || s_carbine.Count >= MaxAsks) return false;
+        s_carbine.Enqueue(a);
+        return true;
+    }
+
+    internal static bool TakeCarbineAsk(out CarbineAsk ask) => s_carbine.TryDequeue(out ask);
+
+    #endregion
+
+    // 0.16.0: the Tactical IED Vest
+    static readonly ConcurrentQueue<CharacterId> s_vest = new();
+
+    /// <summary>Sets off the IED vest <paramref name="wearer"/> wears, at the next tick (false: the queue is full). Nothing happens when they wear
+    /// none (the log says so).</summary>
+    public static bool VestDetonate(CharacterId wearer)
+    {
+        if (wearer.IsNone || s_vest.Count >= MaxAsks) return false;
+        s_vest.Enqueue(wearer);
+        Counters.Add("api.vest.queued");
+        return true;
+    }
+
+    /// <summary>Whether <paramref name="wearer"/> wears an armed IED vest (the last published snapshot).</summary>
+    public static bool VestWorn(CharacterId wearer) => Latest?.Charges.Any(c => c.Vest && c.Wearer == wearer) == true;
+
+    internal static bool TakeVestAsk(out CharacterId wearer) => s_vest.TryDequeue(out wearer);
+
+    #region Behemoth / Stobe Mounted Weapons (version 9, 0.17.43)
+
+    static readonly ConcurrentQueue<BehemothCommand> s_behemoth = new();
+    static readonly (string Name, string Verb, bool Aimed)[] s_behemothWeapons =
+    [
+        ("Rockets",        "fire",   true),
+        ("Field Gun (L)",  "field",  true),
+        ("Flak Burst (R)", "flak",   true),
+        ("Laser",          "laser",  true),
+        ("MIRV",           "strike", true),
+        ("Stomp",          "stomp",  false),
+        ("Sweep",          "sweep",  false),
+        ("Roar",           "wow",    false),
+    ];
+
+    /// <summary>Version 9: true while <paramref name="id"/> is riding a Behemoth (Stobe); <paramref name="behemothId"/> is its id (0 when not).</summary>
+    public static bool BehemothRiding(CharacterId id, out int behemothId)
+    {
+        behemothId = 0;
+        if (id.IsNone || Latest is not { } v) return false;
+        foreach (var b in v.Behemoths)
+            if (b.HasRider && b.Rider == id)
+            {
+                behemothId = b.Id;
+                return true;
+            }
+        return false;
+    }
+
+    /// <summary>Version 9: number of selectable Stobe weapons/abilities for WASD's radial menu.</summary>
+    public static int BehemothWeaponCount => s_behemothWeapons.Length;
+
+    /// <summary>Version 9: display label of Stobe weapon/ability <paramref name="index"/> (0..BehemothWeaponCount-1).</summary>
+    public static string BehemothWeaponName(int index) =>
+        index >= 0 && index < s_behemothWeapons.Length ? s_behemothWeapons[index].Name : "";
+
+    /// <summary>Version 9: whether weapon <paramref name="index"/> takes a world aim point (crosshair/ADS) vs instant trigger (Stomp/Sweep/Roar).</summary>
+    public static bool BehemothWeaponNeedsAim(int index) =>
+        index >= 0 && index < s_behemothWeapons.Length && s_behemothWeapons[index].Aimed;
+
+    /// <summary>Version 9: fires Stobe weapon/ability <paramref name="weaponIndex"/> on <paramref name="behemothId"/> toward <paramref name="aimPoint"/> (ignored for Stomp/Sweep/Roar).</summary>
+    public static bool BehemothFire(int behemothId, int weaponIndex, Vector3 aimPoint)
+    {
+        if (behemothId <= 0 || weaponIndex < 0 || weaponIndex >= s_behemothWeapons.Length || s_behemoth.Count >= MaxAsks)
+            return false;
+        var (_, verb, aimed) = s_behemothWeapons[weaponIndex];
+        if (aimed && !AirMath.Ok(aimPoint)) return false;
+        var target = aimed ? new Vector3(aimPoint.X, float.NaN, aimPoint.Z) : default;
+        s_behemoth.Enqueue(new BehemothCommand(verb, behemothId, target) { Tick = 0 });
+        Counters.Add("api.behemoth." + verb);
+        return true;
+    }
+
+    internal static bool TakeBehemothAsk(out BehemothCommand cmd) => s_behemoth.TryDequeue(out cmd!);
+
+    #endregion
+
+    /// <summary>AirSystem.Inputs takes the queued asks.</summary>
+    internal static bool TakeAsk(out MountAsk ask) => s_asks.TryDequeue(out ask);
+
+    static bool Queue(MountAsk a)
+    {
+        if (s_asks.Count >= MaxAsks) return false;
+        s_asks.Enqueue(a);
+        return true;
+    }
+
+    static MountView? Find(int mount)
+    {
+        if (Latest is not { } v) return null;
+        foreach (var m in v.Mounts)
+            if (m.Id == mount) return m;
+        return null;
+    }
+}
