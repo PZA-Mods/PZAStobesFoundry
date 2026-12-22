@@ -1,12 +1,13 @@
 # Stobe's Foundry (Meitou) - source
 
-> **Version 0.17.40 (BETA)**, by PZA. Licence: GNU GPL version 3 or later (`LICENSE`).
+> **Version 0.17.42 (BETA)**, by PZA. Licence: GNU GPL version 3 or later (`LICENSE`).
 
 A Meitou code mod: flak, artillery, catapults, rockets, IEDs, car bombs and buildings that fall.
 Mod id `pza.aircombat`, folder and load-order name `PZAStobesFoundry`. Needs Meitou `>=0.39.0`;
-works with VehicleFramework when it is installed (optional).
+the walkers and bolt-on vehicle parts also need
+[VehicleFramework](https://github.com/deseven/MeitouVehicleFramework) 0.3.2 or newer (optional).
 
-This repository is a snapshot of the source shipped with the 0.17.40 beta, kept for posterity and sharing.
+This repository is a snapshot of the source shipped with the 0.17.42 beta, kept for posterity and sharing.
 Each folder is one source tree at the commit the release was built from:
 
 | Folder | What |

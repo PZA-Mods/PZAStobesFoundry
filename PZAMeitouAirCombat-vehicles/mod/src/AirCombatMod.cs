@@ -11,7 +11,11 @@ namespace PZA.AirCombat.Meitou;
 
 public sealed class AirCombatMod : IMod, IModDataPhase
 {
-    public void EditData(ModDataContext context) => StobeWalker.TryEditData(context);
+    public void EditData(ModDataContext context)
+    {
+        Log.Sink = context.Log;   // 0.17.42: this runs before Initialize; without a sink here a failure was never logged
+        StobeWalker.TryEditData(context);
+    }
 
     public void Initialize(ModContext context)
     {

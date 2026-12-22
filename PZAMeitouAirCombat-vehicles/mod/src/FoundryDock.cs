@@ -300,8 +300,16 @@ public sealed class FoundryDock(AirFrame frame)
                 AddBtn(root, "sp_siege", "2x Stobe City Siege",   _sEyeBtn, act, "bh:assault",     Pad, cy, innerW, BtnH, "Deploy Alpha & Bravo Stobes outside the nearest Holy Nation city to level it autonomously!"); cy += BtnH + Gap;
                 if (StobeWalker.Available)
                 {
-                    AddBtn(root, "sp_vf", "Spawn VF MechFight", _sTabOn, act, "bh:spawn_vf", Pad, cy, innerW, BtnH, "Spawn Stobe as a native VehicleFramework Walker (MechFight AI + Field Gun & Flak stations)");
-                    cy += BtnH + Pad;
+                    AddBtn(root, "sp_vf", "Spawn Stobe (VF 6-Slot)", _sTabOn, act, "bh:spawn_vf", Pad, cy, innerW, BtnH, "Spawn Stobe as a native 6-slot VehicleFramework Walker (Arms + Shoulders + Core + Armor)");
+                    cy += BtnH + Gap;
+                    AddBtn(root, "sp_spd", "Spider-Stobe", _sTabOn, act, "bh:spawn_spider", Pad, cy, halfW, TabH, "Spawn 4-legged IK Spider-Stobe Siege Walker (pza-spider-stobe)");
+                    AddBtn(root, "sp_str", "Scrap Strider", _sTabOn, act, "bh:spawn_strider", Pad + halfW + Gap, cy, halfW, TabH, "Spawn compact light Scrap Strider Exo-Walker (pza-scout-strider)");
+                    cy += TabH + Pad;
+                }
+                else if (StobeWalker.Missing is { } why)
+                {
+                    AddLabel(root, "sp_vfno", why, Pad, cy, innerW, LblH);
+                    cy += LblH + Pad;
                 }
                 else
                 {
@@ -645,8 +653,16 @@ public sealed class FoundryDock(AirFrame frame)
             case "spawn_titan": _ctx.Enqueue(new BehemothCommand("spawn", 0, spawnAt, BehemothRig.ScaleTitan) { Tick = _ctx.Tick + 1 }); RecordCue($"spawn {spawnAt.X / 10:0} {spawnAt.Z / 10:0} titan"); break;
             case "spawn_canon": _ctx.Enqueue(new BehemothCommand("spawn", 0, spawnAt, BehemothRig.ScaleCanon) { Tick = _ctx.Tick + 1 }); RecordCue($"spawn {spawnAt.X / 10:0} {spawnAt.Z / 10:0} canon"); break;
             case "spawn_vf":
-                if (StobeWalker.MakeSpawnCommand(spawnAt, 0f, who, _ctx.Tick + 1) is { } vfCmd)
+                if (StobeWalker.MakeSpawnCommand(spawnAt, 0f, who, _ctx.Tick + 1, StobeWalker.VehicleId) is { } vfCmd)
                     _ctx.Enqueue(vfCmd);
+                break;
+            case "spawn_spider":
+                if (StobeWalker.MakeSpawnCommand(spawnAt, 0f, who, _ctx.Tick + 1, StobeWalker.SpiderId) is { } spCmd)
+                    _ctx.Enqueue(spCmd);
+                break;
+            case "spawn_strider":
+                if (StobeWalker.MakeSpawnCommand(spawnAt, 0f, who, _ctx.Tick + 1, StobeWalker.StriderId) is { } stCmd)
+                    _ctx.Enqueue(stCmd);
                 break;
             case "duel":
                 if (id == 0)

@@ -14,7 +14,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
-    <Version>0.17.40</Version>
+    <!-- 0.17.42: read from meitou.json, the one place the version is written (0.17.41 shipped a DLL that called itself 0.17.40 in the log) -->
+    <Version>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)meitou.json')), '"version":\s*"([0-9.]+)"').Groups[1].Value)</Version>
     
     <Authors>PZA</Authors>
     <Company>PZA</Company>
@@ -65,9 +66,13 @@
     <GenerateDependencyFile>false</GenerateDependencyFile>
   </PropertyGroup>
 
+  <!-- PZA's Meitou UI, compiled in: the folder beside this repo; the release build may name a clean checkout (environment PzaUiDir) -->
+  <PropertyGroup>
+    <PzaUiDir Condition="'$(PzaUiDir)' == ''">..\..\PZAMeitouUi</PzaUiDir>
+  </PropertyGroup>
   <ItemGroup>
     <Compile Remove="tools\**;out\**;net\**" />
-    <Compile Include="..\..\PZAMeitouUi\src\*.cs" Link="PzaMeitouUi\%(Filename)%(Extension)" />
+    <Compile Include="$(PzaUiDir)\src\*.cs" Link="PzaMeitouUi\%(Filename)%(Extension)" />
     <None Remove="tools\**;out\**;net\**" />
     <None Include="meitou.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

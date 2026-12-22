@@ -27,6 +27,8 @@ public static class StobeWalker
     public const string SpiderId = "pza-spider-stobe";
     public const string StriderId = "pza-scout-strider";
     public static bool Available { get; private set; }
+    /// <summary>0.17.42: VehicleFramework is loaded but the walkers are not: the short reason for the dock; null when they are in, or without the framework.</summary>
+    public static string? Missing { get; private set; }
 
     /// <summary>Data phase (IModDataPhase.EditData): adds FCS item records for our VehicleFramework weapon components when VF is loaded.</summary>
     public static void TryEditData(ModDataContext context)
@@ -34,8 +36,8 @@ public static class StobeWalker
 #if HAS_VEHICLE_FRAMEWORK
         try
         {
-            if (!IsVfLoaded()) return;
-            EditDataImpl(context);
+            if (!IsVfLoaded() || !HasComponents()) return;   // TryRegister says why
+            EditDataTrampoline(context);
         }
         catch (Exception e)
         {
@@ -49,24 +51,33 @@ public static class StobeWalker
 #if HAS_VEHICLE_FRAMEWORK
         try
         {
-            if (context.Dependency<object>("VehicleFramework") is null) return;
-            RegisterImpl(context);
+            if (!IsVfLoaded() || context.Dependency<object>("VehicleFramework") is null) return;
+            if (!HasComponents())
+            {
+                // the Workshop's 0.2.1 (2026-12-06) is from before its vehicle components (player's log, 2026-12-21)
+                Missing = "Walkers: VehicleFramework too old";
+                Log.Line("stobe-walker: off: this VehicleFramework is too old (it has no vehicle components; 0.2.1 is, 0.3.2 has them): no walkers and no bolt-on turrets, the rest of the mod works");
+                return;
+            }
+            RegisterTrampoline(context);
             Available = true;
             Log.Line($"stobe-walker: registered 3 modular walkers ('{VehicleId}', '{SpiderId}', '{StriderId}') + 9 drop-in Foundry components on VehicleFramework");
         }
         catch (Exception e)
         {
             Available = false;
+            Missing = "Walkers: VehicleFramework mismatch";
             Log.Line($"stobe-walker: skipped VehicleFramework registration ({e.GetType().Name}: {e.Message})");
         }
 #endif
     }
 
-    public static SimCommand? MakeSpawnCommand(Vector3 position, float yaw, CharacterId driver, long tick)
+    public static SimCommand? MakeSpawnCommand(Vector3 position, float yaw, CharacterId driver, long tick, string? vehicleId = null)
     {
 #if HAS_VEHICLE_FRAMEWORK
         if (!Available) return null;
-        return MakeSpawnImpl(position, yaw, driver, tick);
+        try { return MakeSpawnTrampoline(vehicleId ?? VehicleId, position, yaw, driver, tick); }
+        catch { return null; }
 #else
         return null;
 #endif
@@ -75,11 +86,8 @@ public static class StobeWalker
     internal static string? ValidateDefinition()
     {
 #if HAS_VEHICLE_FRAMEWORK
-        foreach (var comp in AllComponents)
-            if (comp.Problem() is { } cp) return $"component '{comp.Id}': {cp}";
-        foreach (var v in new[] { BuildDefinition(), BuildSpiderDefinition(), BuildStriderDefinition() })
-            if (v.Problem() is { } vp) return $"vehicle '{v.Id}': {vp}";
-        return null;
+        try { return ValidateTrampoline(); }
+        catch (Exception e) { return $"{e.GetType().Name}: {e.Message}"; }
 #else
         return null;
 #endif
@@ -89,28 +97,56 @@ public static class StobeWalker
     static bool IsVfLoaded() =>
         AppDomain.CurrentDomain.GetAssemblies().Any(a => string.Equals(a.GetName().Name, "VehicleFramework", StringComparison.OrdinalIgnoreCase));
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    static void EditDataImpl(ModDataContext context) =>
-        VehicleComponents.AddRecords(context, AllComponents);
+    /// <summary>0.17.42: whether the loaded framework has the component system the walkers and turrets are built from (asked by name: no type of it is touched).</summary>
+    static bool HasComponents() =>
+        AppDomain.CurrentDomain.GetAssemblies().Any(a => string.Equals(a.GetName().Name, "VehicleFramework", StringComparison.OrdinalIgnoreCase)
+            && a.GetType("VehicleFramework.Vehicles.ComponentDefinition") is not null);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    static SimCommand MakeSpawnImpl(Vector3 position, float yaw, CharacterId driver, long tick) =>
-        new SpawnVehicle(VehicleId, position, yaw) { Driver = driver, Tick = tick };
+    static void EditDataTrampoline(ModDataContext context) => VfImpl.EditData(context);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    static void RegisterImpl(ModContext context)
+    static void RegisterTrampoline(ModContext context) => VfImpl.Register(context);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static SimCommand MakeSpawnTrampoline(string id, Vector3 position, float yaw, CharacterId driver, long tick) =>
+        VfImpl.MakeSpawn(id, position, yaw, driver, tick);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static string? ValidateTrampoline() => VfImpl.Validate();
+
+    // Isolated nested class: ALL VehicleFramework type references & static initializers live strictly inside VfImpl
+    // so PZAStobesFoundry loads 100% cleanly even if VehicleFramework is absent or an incompatible version!
+    static class VfImpl
     {
-        var vf = context.Dependency<VehicleFrameworkMod>(VehicleFrameworkMod.Id)
-            ?? throw new InvalidOperationException("VehicleFrameworkMod not found.");
-        var weapons = FoundryTurrets.Select(c => c with { PickerCategory = "Stobe's Foundry", PickerSubCategory = "Weapons" }).ToArray();
-        var modules = FoundryModules.Select(c => c with { PickerCategory = "Stobe's Foundry", PickerSubCategory = "Cores & Armor" }).ToArray();
-        var all = weapons.Concat(modules).ToArray();
-        foreach (var comp in all) vf.AddComponent(comp);
-        VehicleComponents.AddPickerCategories(context, all);
-        vf.AddVehicle(BuildDefinition());
-        vf.AddVehicle(BuildSpiderDefinition());
-        vf.AddVehicle(BuildStriderDefinition());
-    }
+        public static void EditData(ModDataContext context) =>
+            VehicleComponents.AddRecords(context, AllComponents);
+
+        public static SimCommand MakeSpawn(string id, Vector3 position, float yaw, CharacterId driver, long tick) =>
+            new SpawnVehicle(id, position, yaw) { Driver = driver, Tick = tick };
+
+        public static string? Validate()
+        {
+            foreach (var comp in AllComponents)
+                if (comp.Problem() is { } cp) return $"component '{comp.Id}': {cp}";
+            foreach (var v in new[] { BuildDefinition(), BuildSpiderDefinition(), BuildStriderDefinition() })
+                if (v.Problem() is { } vp) return $"vehicle '{v.Id}': {vp}";
+            return null;
+        }
+
+        public static void Register(ModContext context)
+        {
+            var vf = context.Dependency<VehicleFrameworkMod>(VehicleFrameworkMod.Id)
+                ?? throw new InvalidOperationException("VehicleFrameworkMod not found.");
+            var weapons = FoundryTurrets.Select(c => c with { PickerCategory = "Stobe's Foundry", PickerSubCategory = "Weapons" }).ToArray();
+            var modules = FoundryModules.Select(c => c with { PickerCategory = "Stobe's Foundry", PickerSubCategory = "Cores & Armor" }).ToArray();
+            var all = weapons.Concat(modules).ToArray();
+            foreach (var comp in all) vf.AddComponent(comp);
+            VehicleComponents.AddPickerCategories(context, all);
+            vf.AddVehicle(BuildDefinition());
+            vf.AddVehicle(BuildSpiderDefinition());
+            vf.AddVehicle(BuildStriderDefinition());
+        }
 
     // ---------------------------------------------------------
     // Four drop-in VehicleFramework "turret" (4x6) components
@@ -912,5 +948,6 @@ public static class StobeWalker
             m[Wait] = left > 0 ? Ripple : Reload;
         }
     }
+    } // end VfImpl
 #endif
 }
