@@ -1,5 +1,7 @@
 # Stobe's Foundry (Meitou) - source
 
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/V1V52D7I3O)
+
 > **Version 0.17.42 (BETA)**, by PZA. Licence: GNU GPL version 3 or later (`LICENSE`).
 
 A Meitou code mod: flak, artillery, catapults, rockets, IEDs, car bombs and buildings that fall.
