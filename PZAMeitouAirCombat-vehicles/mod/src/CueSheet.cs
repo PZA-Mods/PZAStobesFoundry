@@ -10,7 +10,7 @@
 // "strike ...", "stomp", "detonate"); in the vest sheet the steered character's verbs (Steered: the first selected character, as WASD steers):
 //   plant remote | plant pressure | plant timer [s] | plant mine   an IED at their feet, as the right-click "Plant an IED" rows
 //   detonate last     the newest on-command IED they planted goes off (the guns window's "Detonate" on it)
-//   detonate all      every on-command IED goes off ("Detonate every IED on command")
+//   detonate all      every on-command IED of the player's goes off, never a worn vest ("Detonate every IED on command")
 //   vest              their Tactical IED Vest goes off (guns window > IED VEST > Detonate: the same ask, kill cam and all)
 using System.Globalization;
 using Meitou.Simulation;

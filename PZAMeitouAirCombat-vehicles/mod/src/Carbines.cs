@@ -1,6 +1,6 @@
 // Stobe's Foundry by PZA: the Scrap Carbine fired by the player's hand. Author: PZA. Licence: GPLv3 or later.
 // 0.14.0 (user 2026-12-12: "Our own semi-auto fire with a magazine. Works with WASD AND THE CONTROLLER"; plan docs/pdw-plan-2026-12-12.md):
-// - asked through AirCombatApi (CarbineWatch every tick while a view may fire it, CarbineFire on a press), taken at the next tick's Inputs;
+// - asked through FoundryApi (CarbineWatch every tick while a view may fire it, CarbineFire on a press), taken at the next tick's Inputs;
 // - the shooter must hold the Scrap Carbine in its crossbow slot (Fighter.Crossbow, the record 2-PZAStobesFoundry.mod), be up, with both arms;
 // - one round a press (CarbineRules): from the game's crossbow muzzle (RangedTuning: 8 u ahead, 15 u up) toward the aim point, inside the game's
 //   spread cone (skill + perception; 0.4 of it down the sights), the record's damage roll, range and shot speed; the shooter turns to it;
@@ -23,7 +23,7 @@ namespace PZA.AirCombat.Meitou;
 /// <summary>A queued carbine ask: watch (publish its state), fire at a point, reload.</summary>
 public readonly record struct CarbineAsk(string Verb, CharacterId Id, Vector3 Point, bool Ads)
 {
-    /// <summary>0.17.38 (AirCombatApi.CarbineFireRay): the crosshair's ray (the camera's eye and its forward); the Foundry finds the point (Z).</summary>
+    /// <summary>0.17.38 (FoundryApi.CarbineFireRay): the crosshair's ray (the camera's eye and its forward); the Foundry finds the point (Z).</summary>
     public Vector3 Eye { get; init; }
     public Vector3 Forward { get; init; }
     public bool HasRay { get; init; }
@@ -83,7 +83,7 @@ sealed class Carbines
         if (a.Verb == "watch") { (gun.Ads, gun.Aiming) = (a.Ads, false); return; }
         if (a.Verb == "aim")
         {
-            // 0.17.36: AirCombatApi.CarbineAim: the crosshair's point every tick; a raised carbine turns its shooter to it (Step)
+            // 0.17.36: FoundryApi.CarbineAim: the crosshair's point every tick; a raised carbine turns its shooter to it (Step)
             (gun.Ads, gun.Aim, gun.Aiming) = (a.Ads, a.Point, AirMath.Ok(a.Point));
             return;
         }

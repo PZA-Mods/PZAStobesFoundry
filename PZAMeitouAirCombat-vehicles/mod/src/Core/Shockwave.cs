@@ -37,6 +37,11 @@ public static class Shockwave
         11 => new(240f, 0.75f, 0.55f, 1.8f, 260f, 0.011f),  // Slice A building collapse: warm dust flash, shockwave, seismic jolt
         16 => new(4800f, 3.6f, 2.2f, 6.5f, 3200f, 0.032f),  // 0.17.25: ballistic missile: 480 m pressure dome over 3.6 s, blinding flash, seismic jolt
         18 => new(3200f, 2.4f, 1.8f, 5.2f, 2600f, 0.026f),  // 0.17.28: intercepted ballistic missile sky airburst: 320 m shock dome & flash
+        26 => new(360f, 0.8f, 1.0f, 0f, 0f, 0.013f),         // 0.20.0: Stobe's ground slam: bent air and a hard jolt, no flash
+        27 => new(260f, 0.45f, 1.0f, 0f, 0f, 0.012f),        // 0.21.0: Stobe's lightning palm: a sharp ring and a jolt; its own light flashes
+        30 => new(300f, 0.3f, 0f, 0f, 0f, 0.012f),          // 0.22.0: Stobe sets a foot down, by his size (BehemothPace.StepFx): only a shake
+        31 => new(550f, 0.3f, 0f, 0f, 0f, 0.015f),
+        32 => new(1000f, 0.3f, 0f, 0f, 0f, 0.019f),
         2 => new(110f, 0.35f, 0.35f, 0f, 0f, 0.004f),        // a stone landing: a thump, no fire
         5 => new(0f, 0f, 0f, 0.6f, 60f, 0f),                 // flak muzzle: a flicker only (it fires every 0.3 s)
         7 => new(70f, 0.25f, 0.4f, 1.4f, 120f, 0.002f),      // field gun muzzle

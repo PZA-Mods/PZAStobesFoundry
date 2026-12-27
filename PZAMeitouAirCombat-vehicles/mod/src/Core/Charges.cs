@@ -53,6 +53,10 @@ public sealed class ChargeSpec
 
 public static class ChargeRules
 {
+    /// <summary>0.30.0: does "detonate every IED on command" set this charge off? The player's own on-command charges, strapped ones and car bombs
+    /// too (and one nobody owns: planted from the console with nobody selected). Never a worn vest, never another faction's.</summary>
+    public static bool GoesOnCommand(Trigger kind, bool vest, int faction, int player) => kind == Trigger.Command && !vest && (faction < 0 || faction == player);
+
     /// <summary>E1: did feet moving from <paramref name="from"/> to <paramref name="to"/> this tick cross the plate at <paramref name="at"/>?</summary>
     public static bool Stepped(Vector3 at, Vector3 from, Vector3 to, ChargeSpec spec)
     {

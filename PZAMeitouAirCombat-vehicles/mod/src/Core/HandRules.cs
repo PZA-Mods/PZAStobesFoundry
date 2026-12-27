@@ -1,5 +1,5 @@
 // PZA's Air Combat for Meitou. Author: PZA. Licence: GPLv3 or later.
-// 0.5.3: why a player's hand on a gun (AirCombatApi.Aim / Fire / Leave) is refused. Pure: no game types. 2026-12-06: a manned flak gun's hand-fired
+// 0.5.3: why a player's hand on a gun (FoundryApi.Aim / Fire / Leave) is refused. Pure: no game types. 2026-12-06: a manned flak gun's hand-fired
 // shot vanished with no counter and no line (the Gun view's left click); every refusal now has a reason, a counter and one log line.
 namespace PZA.AirCombat.Meitou;
 

@@ -63,7 +63,8 @@ public sealed class AirFrame(ModContext context)
     readonly List<BlastShader.TracerNow> _tracers = [];
     readonly List<(CarbineTracer T, double Born, bool Sparked)> _carbineTracers = [];
     readonly Dictionary<int, float> _behemothLastAlt = [];
-    double _behemothLastAltAt, _lastORingAt;
+    double _behemothLastAltAt, _lastORingAt, _stobeTickAt;
+    long _stobeTick;
     float _ascentBlur;
     System.Reflection.PropertyInfo? _wasdIntent;
     System.Reflection.MethodInfo? _wasdHold, _wasdRelease;
@@ -114,15 +115,230 @@ public sealed class AirFrame(ModContext context)
         catch { }
     }
 
-    readonly Dictionary<int, (Vector3 Pos, Quaternion Rot)[]> _behemothSmooth = [];
+    readonly Dictionary<int, StobeDrawer> _stobes = [];   // each one's smoothing between the ticks
+    readonly Dictionary<int, (Vector3 Point, float Power)> _behemothEdge = [];   // where the cleaver's point was last frame, and its glow
+    readonly Dictionary<int, float> _behemothHold = [];   // where each Stobe's cleaver is: 0 on his back, 1 in his hand, eased per frame
+
+    public const string SwordMesh = "pza_stobe_sword.mesh", RackMesh = "pza_stobe_rack.mesh";
+
+    /// <summary>His right hand folded round the sword's grip (tools/art/build_stobe_fist.py), drawn while the sword is in it.</summary>
+    internal const string FistMesh = "pza_behemoth_hand_r_grip.mesh";
+    /// <summary>The left one, the right mirrored: both hands are on the grip in the ground slam.</summary>
+    internal const string LeftFistMesh = "pza_behemoth_hand_l_grip.mesh";
+
+    /// <summary>The cleaver is in his hand: in the flourish (action 10) or the ground slam (11).</summary>
+    public static bool SwordOut(byte action, float u) =>
+        action == global::PZA.AirCombat.Meitou.Behemoths.Flourish ? BehemothFlourish.InHand(u) : action == global::PZA.AirCombat.Meitou.Behemoths.Slam && BehemothSlam.InHand(u);
+
+    /// <summary>
+    /// 0.19.0: the cleaver's place from his torso and right hand; <paramref name="hold"/> is 0 on his back, 1 in his hand. Between the two it
+    /// swings out behind him in an arc as wide as they are apart: nothing at the draw (they meet there), a short flight home when he is stopped.
+    /// </summary>
+    public static (Vector3 Pos, Quaternion Rot) SwordPlace(Vector3 torso, Quaternion torsoTurn, Vector3 hand, Quaternion handTurn, float scale, float hold)
+    {
+        var backAt = torso + Vector3.Transform(BehemothFlourish.CarryPlace * scale, torsoTurn);
+        var backTurn = Quaternion.Normalize(torsoTurn * BehemothFlourish.CarryTurn);
+        if (!(hold > 0f)) return (backAt, backTurn);
+        var handAt = hand + Vector3.Transform(BehemothFlourish.HoldPlace * scale, handTurn);
+        var inHand = Quaternion.Normalize(handTurn * BehemothFlourish.HoldTurn);
+        if (hold >= 1f) return (handAt, inHand);
+        float e = hold * hold * (3f - 2f * hold), apart = Vector3.Distance(backAt, handAt);
+        var outward = Vector3.Transform(new Vector3(-0.35f, 0.45f, -0.82f), torsoTurn);
+        float r = Math.Clamp(e / 0.62f, 0f, 1f); r = r * r * (3f - 2f * r);   // clear of his arm first, then it turns
+        return (Vector3.Lerp(backAt, handAt, e) + outward * (apart * 0.75f * MathF.Sin(e * MathF.PI)), Quaternion.Normalize(Quaternion.Slerp(backTurn, inHand, r)));
+    }
+
+    /// <summary>How the sword's place moves on in one frame: over to his hand or back in a blink while he shows off, a half-second flight home when he is stopped.</summary>
+    public static float HoldStep(float hold, bool flourish, bool inHand, float dt)
+    {
+        float want = flourish && inHand ? 1f : 0f, step = (flourish ? 12f : 2f) * Math.Clamp(dt, 0f, 0.25f);
+        return Math.Clamp(hold + Math.Clamp(want - hold, -step, step), 0f, 1f);
+    }
+
+    /// <summary>His fingers are closed: the sword is in his hand, or he shows off and his hand is on the grip where it hangs.</summary>
+    public static bool FistShut(Vector3 torso, Quaternion torsoTurn, Vector3 hand, Quaternion handTurn, float scale, float hold, bool flourish) =>
+        hold > 0.85f || flourish && Vector3.Distance(SwordPlace(torso, torsoTurn, hand, handTurn, scale, 0f).Pos, SwordPlace(torso, torsoTurn, hand, handTurn, scale, 1f).Pos) < 22f * scale;
+
+    static Matrix4x4 Place((Vector3 Pos, Quaternion Rot) at, float scale) =>
+        Matrix4x4.CreateScale(scale) * Matrix4x4.CreateFromQuaternion(at.Rot) * Matrix4x4.CreateTranslation(at.Pos);
+
+    /// <summary>0.18.0: the cleaver's edge glows (brighter the faster it swings) and arcs jump from its coils. Three beam slots stay free for his lasers.</summary>
+    void BladeLight(int id, in Matrix4x4 sword, float scale, float blade, float dt)
+    {
+        var point = Vector3.Transform(StobeBlade.Edge[^1], sword);
+        var (last, power) = _behemothEdge.GetValueOrDefault(id, (point, StobeBlade.Power(0f)));
+        float want = StobeBlade.Power(Vector3.Distance(point, last) / MathF.Max(dt, 0.005f) / (600f * MathF.Max(scale, 0.01f)));
+        power += (want - power) * (1f - MathF.Exp(-(want > power ? 14f : 4f) * dt));   // wakes at once, dies away slowly
+        _behemothEdge[id] = (point, power);
+        if (blade < 0.5f || _behemothBeams.Count + StobeBlade.Beams > BlastShader.BeamSlots - 3) return;
+        float phase = (float)(_now % 1000.0), glow = power * (blade * 2f - 1f);
+        for (int i = 0; i + 1 < StobeBlade.Edge.Length; i++)
+            _behemothBeams.Add(new BlastShader.BeamNow(Vector3.Transform(StobeBlade.Edge[i], sword), Vector3.Transform(StobeBlade.Edge[i + 1], sword), 5.5f * scale, glow, phase, StobeBlade.EdgeTint));
+        for (int i = 0; i < StobeBlade.Arcs; i++)
+        {
+            var (from, to) = StobeBlade.Arc(i, _now);
+            _behemothBeams.Add(new BlastShader.BeamNow(Vector3.Transform(from, sword), Vector3.Transform(to, sword), 3.2f * scale, 0.35f + 0.9f * glow, phase + i * 0.37f, StobeBlade.ArcTint));
+        }
+    }
+
+    /// <summary>0.20.0: where the slam's blade went in, glowing cracks run out over the ground and die away, with an arc or two between them.</summary>
+    void SlamCracks(in BehemothView b)
+    {
+        float age = (b.ActionU - BehemothSlam.LandU) * BehemothSlam.Duration;
+        var hit = global::PZA.AirCombat.Meitou.Behemoths.SlamHit(b) + new Vector3(0f, 6f * b.Scale + 0.6f, 0f);
+        float phase = (float)(_now % 1000.0);
+        for (int i = 0; i < StobeBlade.CrackBeams && _behemothBeams.Count < BlastShader.BeamSlots - 3; i++)
+            if (StobeBlade.Crack(i, age, b.Id) is { } c)
+                _behemothBeams.Add(new BlastShader.BeamNow(hit + c.From * b.Scale, hit + c.To * b.Scale, c.Width * b.Scale, c.Power, phase + i * 0.29f, c.Arc ? StobeBlade.ArcTint : StobeBlade.EdgeTint));
+    }
+
+    readonly Dictionary<int, float> _palmU = [];   // the lightning palm's time per Stobe, eased between ticks: his fingers and light move by it
+
+    // by name, so the build's own check finds a missing one
+    static readonly string[][] s_fingerMeshes =
+    [
+        ["pza_behemoth_lh_palm.mesh", "pza_behemoth_lh_i1.mesh", "pza_behemoth_lh_i2.mesh", "pza_behemoth_lh_m1.mesh", "pza_behemoth_lh_m2.mesh", "pza_behemoth_lh_r1.mesh", "pza_behemoth_lh_r2.mesh", "pza_behemoth_lh_t1.mesh", "pza_behemoth_lh_t2.mesh"],
+        ["pza_behemoth_rh_palm.mesh", "pza_behemoth_rh_i1.mesh", "pza_behemoth_rh_i2.mesh", "pza_behemoth_rh_m1.mesh", "pza_behemoth_rh_m2.mesh", "pza_behemoth_rh_r1.mesh", "pza_behemoth_rh_r2.mesh", "pza_behemoth_rh_t1.mesh", "pza_behemoth_rh_t2.mesh"],
+    ];
+
+    /// <summary>How small a hand shape that is not shown is drawn: too small for a pixel, and still a transform that can be inverted.</summary>
+    const float HiddenScale = 1e-3f;
+
+    /// <summary>0.21.0: a hand in all its shapes, always the same meshes in the same order: open, closed round the grip, and in nine pieces
+    /// (tools/art/build_stobe_fingers.py) with its fingers where the lightning palm has them. Only one is shown; the others are drawn tiny inside the
+    /// wrist. The game makes a key's meshes again and fades them in over half a second when its list changes (ModMeshHost.Draw, AppearWeight), so a
+    /// swapped hand made the whole of Stobe see-through.</summary>
+    static void DrawHand(List<ModMesh> draw, in BehemothView b, float u, bool left, string mesh, bool signs, Vector3 pos, Quaternion rot)
+    {
+        string fist = left ? LeftFistMesh : FistMesh, open = left ? BehemothRig.HandL : BehemothRig.HandR;
+        bool shut = mesh == fist, pieces = signs && !shut;
+        var hand = Place((pos, rot), b.Scale);
+        var hidden = Matrix4x4.CreateScale(HiddenScale) * hand;
+        draw.Add(new ModMesh(open, shut || pieces ? hidden : hand));
+        draw.Add(new ModMesh(fist, shut ? hand : hidden));
+        Span<Quaternion> turns = stackalloc Quaternion[BehemothPalm.Fingers];
+        Span<Vector3> places = stackalloc Vector3[BehemothPalm.Fingers];
+        if (pieces) BehemothPalm.Hand(u, b.PalmLow, left, BehemothPalm.Weight(u), turns, places);
+        var names = s_fingerMeshes[left ? 0 : 1];
+        draw.Add(new ModMesh(names[0], pieces ? hand : hidden));
+        for (int i = 0; i < turns.Length; i++)
+            draw.Add(new ModMesh(names[i + 1], pieces ? Matrix4x4.CreateFromQuaternion(turns[i]) * Matrix4x4.CreateTranslation(places[i]) * hand : hidden));
+    }
+
+    /// <summary>0.21.0: the lightning palm's light: a spark on each sign, the ball in his palm and its arcs, the burst at the blow.</summary>
+    void PalmLight(in BehemothView b, float u, Vector3 left, Vector3 hand, Quaternion handTurn)
+    {
+        float s = b.Scale, glow = BehemothPalm.Glow(u), sign = StobeLightning.Sign(u), flash = StobeLightning.Flash(u), sNorm = Math.Clamp(s / BehemothRig.ScaleIronGiant, 0.4f, 4f);
+        var palm = hand + Vector3.Transform(BehemothPalm.PalmAt * s, handTurn);
+        var ball = palm + Vector3.Transform(BehemothPalm.PalmOut * (30f * s), handTurn);
+        float flicker = 1f + 0.16f * MathF.Sin((float)(_now % 1000.0) * 53f) + 0.09f * MathF.Sin((float)(_now % 1000.0) * 91f);
+        if (_behemothCores.Count < BlastShader.CoreSlots)
+        {
+            if (sign > 0.02f) _behemothCores.Add(new BlastShader.CoreNow((left + hand) * 0.5f, 20f * s * (0.6f + 0.4f * sign), 2.6f * sign, 200f * s, 4f));
+            else if (flash > 0.03f) _behemothCores.Add(new BlastShader.CoreNow(ball, (150f - 70f * flash) * s, 6f * flash, 900f * s, 4f));
+            else if (glow > 0.02f) _behemothCores.Add(new BlastShader.CoreNow(ball, (12f + 40f * glow) * s * flicker, (1.2f + 3.4f * glow) * flicker, (180f + 320f * glow) * s, 4f));
+        }
+        float phase = (float)(_now % 1000.0);
+        for (int i = 0; i < StobeLightning.Arcs && _behemothBeams.Count < BlastShader.BeamSlots - 3; i++)
+            if (StobeLightning.Arc(i, u, _now, (palm.Y - b.Pos.Y) / MathF.Max(s, 0.01f), b.Id) is { } a)
+                _behemothBeams.Add(new BlastShader.BeamNow(ball, ball + a.To * s, a.Width * s, a.Power, phase + i * 0.31f, StobeBlade.ArcTint));
+        if (glow > 0.6f && u < BehemothPalm.StrikeU) context.KeepEffect("kenshi_sparks", EffectAnchor.Tracked($"bh.palm{b.Id}", ball).Sized(0.8f * sNorm), 0.2f);
+    }
+
+    /// <summary>0.26.0: for each of his new arm guns: where the simulation starts its shells, where its barrel is drawn to end, how near a flash must be.</summary>
+    readonly List<(Vector3 From, Vector3 To, float Near)> _muzzles = [];
+
+    /// <summary>A gun's flash (5: flak, 7: field gun) moved to the mouth of the barrel it came from.</summary>
+    Vector3 AtMuzzle(in Fx fx)
+    {
+        if (fx.Kind is not (5 or 7)) return fx.At;
+        // 0.27.2: at the mouth itself, of the nearest gun: moved by the difference it hung past the barrel (the arm drawn is not quite the simulation's)
+        var at = fx.At;
+        float best = float.MaxValue;
+        foreach (var (from, to, near) in _muzzles)
+            if (Vector3.DistanceSquared(fx.At, from) is var d && d < near * near && d < best) (best, at) = (d, to);
+        return at;
+    }
+
+    /// <summary>0.27.2 (user: "Yes, fix that": Mk II burst into his old grey pieces): what a piece of him that came off still wears: Mk II's plates,
+    /// core and skin by their switches, his back thrusters on the torso, the arm guns on the forearms (they used to vanish with the burst).</summary>
+    void PieceLook(in BehemothDebrisView d, in Matrix4x4 at, List<ModMesh> piece)
+    {
+        var now = AirSettings.Now;
+        bool mk2 = now.StobeCanon;
+        string mesh = d.Mesh;
+        bool torso = mesh == BehemothRig.Torso;
+        if (mk2)
+        {
+            foreach (var (on, set) in new[] { (now.LookShoulders, StobeLook.Shoulders), (now.LookThighs, StobeLook.Thighs), (now.LookShins, StobeLook.Shins) })
+                if (on)
+                    foreach (var (left, right, l, r) in set)
+                    {
+                        if (StobeLook.PartMesh(l) == mesh && !(now.LookTarp && _tarps.On && left == StobeLook.Shoulders[0].Left)) piece.Add(new ModMesh(left, at));
+                        if (StobeLook.PartMesh(r) == mesh) piece.Add(new ModMesh(right, at));
+                    }
+            if (now.LookThighs && mesh is (BehemothRig.ThighL or BehemothRig.ThighR)) piece.RemoveAt(0);   // the plating carries its own beam
+            if (torso && now.LookCore) piece.Add(new ModMesh(StobeLook.Core, at));
+        }
+        if (torso && now.StobeBoosters)
+            for (int k = 0; k < 2; k++)
+            {
+                bool cased = mk2 && now.LookThrusters;
+                piece.Add(new ModMesh(!cased ? StobeBooster.Mesh : k == 0 ? StobeLook.ThrusterL : StobeLook.ThrusterR, StobeBooster.Place(d.Pos, d.Rot, k == 0, d.Scale, cased)));
+            }
+        if (d.Guns && mesh is (BehemothRig.ForearmL or BehemothRig.ForearmR))
+        {
+            bool left = mesh == BehemothRig.ForearmL, fresh = mk2 && (left ? now.LookFieldGun : now.LookHowitzer);
+            var wrist = d.Pos + Vector3.Transform(new Vector3(left ? 0.45f : -0.45f, -0.892f, 0.05f), d.Rot) * (BehemothRig.ForearmLen * d.Scale);
+            var (cradle, barrel) = StobeCannon.Place(d.Pos, d.Rot, wrist, left, d.Scale, 0f);
+            piece.Add(new ModMesh(!fresh ? StobeCannon.Mesh : left ? StobeLook.FieldGun : StobeLook.Howitzer, cradle));
+            piece.Add(new ModMesh(!fresh ? StobeCannon.BarrelMesh : left ? StobeLook.FieldBarrel : StobeLook.HowitzerBarrel, barrel));
+        }
+        if (mk2 && now.LookSkin) for (int i = 0; i < piece.Count; i++) piece[i] = piece[i] with { Mesh = StobeLook.Skin(piece[i].Mesh) };
+    }
+
+    /// <summary>0.26.0: the parts of the canon look on one Stobe, by their switches; a part goes with the piece of his arm it sits on.</summary>
+    void CanonLook(in BehemothView b, (string Mesh, Vector3 Pos, Quaternion Rot, PartBox Box)[] parts, List<ModMesh> draw, bool tarp)
+    {
+        var now = AirSettings.Now;
+        var on = new List<ModMesh>(9);
+        int lost = b.Lost;
+        float scale = b.Scale;
+        void Add((string Left, string Right, int L, int R)[] set)
+        {
+            foreach (var (left, right, l, r) in set)
+            {
+                if (!BehemothPace.Gone((byte)lost, l)) on.Add(new ModMesh(left, Place((parts[l].Pos, parts[l].Rot), scale)));
+                on.Add(new ModMesh(right, Place((parts[r].Pos, parts[r].Rot), scale)));
+            }
+        }
+        if (now.LookShoulders) Add(StobeLook.Shoulders);
+        if (tarp) on.RemoveAll(m => m.Mesh == StobeLook.Shoulders[0].Left);   // the flat plate would stand through it
+        if (now.LookThighs)
+        {
+            Add(StobeLook.Thighs);
+            draw.RemoveAll(m => m.Mesh is BehemothRig.ThighL or BehemothRig.ThighR);   // the plating carries its own beam
+        }
+        if (now.LookShins) Add(StobeLook.Shins);
+        if (now.LookCore) on.Add(new ModMesh(StobeLook.Core, Place((parts[1].Pos, parts[1].Rot), scale)));
+        if (now.LookSkin) for (int i = 0; i < draw.Count; i++) draw[i] = draw[i] with { Mesh = StobeLook.Skin(draw[i].Mesh) };
+        context.Meshes.Draw($"behemothlook{b.Id}", on);   // a key of its own: a switch flipped does not fade the rest of him
+    }
+
+    /// <summary>0.25.2: the back boosters' flames, kept until the tracer list is filled (Missiles empties it after Behemoths has run).</summary>
+    readonly List<BlastShader.TracerNow> _boosterFlames = [];
 
     void Behemoths(AirView view)
     {
+        _boosterFlames.Clear();
+        _muzzles.Clear();
         _behemothCores.Clear();
         _behemothBeams.Clear();
         int mountedId = 0;
         float dtAlt = (float)Math.Clamp(_now - _behemothLastAltAt, 0.005, 0.25);
         _behemothLastAltAt = _now;
+        if (view.Tick != _stobeTick) (_stobeTick, _stobeTickAt) = (view.Tick, _now);
+        bool alive = _now - _stobeTickAt < 0.25;   // paused: he does not even breathe
         float wantBlur = 0f;
         foreach (var b in view.Behemoths)
         {
@@ -140,31 +356,48 @@ public sealed class AirFrame(ModContext context)
             }
             _behemothLastAlt[b.Id] = b.Altitude;
             var parts = global::PZA.AirCombat.Meitou.Behemoths.BuildParts(b);
-            // 144 FPS exponential bone cross-fade smoother: eliminates 30 Hz stepping and 1-frame ActionKind snaps!
-            if (!_behemothSmooth.TryGetValue(b.Id, out var sm) || sm.Length != parts.Length)
+            // the pose between the ticks, and the carry-over from one move into the next
+            if (!_stobes.TryGetValue(b.Id, out var stobe)) _stobes[b.Id] = stobe = new StobeDrawer();
+            var shown = stobe.Step(b, dtAlt, alive);
+            for (int i = 0; i < parts.Length && i < shown.Length; i++) parts[i] = (parts[i].Mesh, shown[i].Pos, shown[i].Rot, parts[i].Box);
+            if (parts.Length >= 9)
             {
-                sm = new (Vector3 Pos, Quaternion Rot)[parts.Length];
-                for (int i = 0; i < parts.Length; i++) sm[i] = (parts[i].Pos, parts[i].Rot);
-                _behemothSmooth[b.Id] = sm;
+                if (stobe.FistL) parts[5] = (LeftFistMesh, parts[5].Pos, parts[5].Rot, parts[5].Box);
+                if (stobe.FistR) parts[8] = (FistMesh, parts[8].Pos, parts[8].Rot, parts[8].Box);
             }
-            else
+            // His cleaver: on the two magnets on his back, or in the drawn (smoothed) right hand while he shows off
+            bool armed = b.ActionKind is global::PZA.AirCombat.Meitou.Behemoths.Flourish or global::PZA.AirCombat.Meitou.Behemoths.Slam;
+            float hold = HoldStep(_behemothHold.GetValueOrDefault(b.Id), armed, SwordOut(b.ActionKind, b.ActionU), dtAlt);
+            _behemothHold[b.Id] = hold;
+            if (parts.Length >= 9 && FistShut(parts[1].Pos, parts[1].Rot, parts[8].Pos, parts[8].Rot, b.Scale, hold, armed)) parts[8] = (FistMesh, parts[8].Pos, parts[8].Rot, parts[8].Box);   // his fingers closed round the grip
+            if (b.ActionKind == global::PZA.AirCombat.Meitou.Behemoths.Slam && b.ActionU is >= BehemothSlam.TwoHandsU and <= BehemothSlam.OneHandU) parts[5] = (LeftFistMesh, parts[5].Pos, parts[5].Rot, parts[5].Box);
+            var draw = new List<ModMesh>(parts.Length + 4);
+            bool signs = b.ActionKind == global::PZA.AirCombat.Meitou.Behemoths.Palm;
+            float palmU = 0f;
+            if (signs)
             {
-                float k = 1f - MathF.Exp(-14.5f * Math.Clamp(dtAlt, 0.002f, 0.08f));
-                bool snap = Vector3.DistanceSquared(sm[0].Pos, parts[0].Pos) > 220f * 220f;
-                for (int i = 0; i < parts.Length; i++)
-                {
-                    if (snap)
-                        sm[i] = (parts[i].Pos, parts[i].Rot);
-                    else
-                        sm[i] = (Vector3.Lerp(sm[i].Pos, parts[i].Pos, k), Quaternion.Slerp(sm[i].Rot, parts[i].Rot, k));
-                    parts[i] = (parts[i].Mesh, sm[i].Pos, sm[i].Rot, parts[i].Box);
-                }
+                palmU = _palmU.GetValueOrDefault(b.Id, b.ActionU);
+                palmU = palmU > b.ActionU || b.ActionU - palmU > 0.05f ? b.ActionU : palmU + (b.ActionU - palmU) * (1f - MathF.Exp(-40f * dtAlt));
+                _palmU[b.Id] = palmU;
             }
-            var draw = new List<ModMesh>(parts.Length + 3);
+            else _palmU.Remove(b.Id);
             for (int i = 0; i < parts.Length; i++)
             {
                 var (mesh, pos, rot, _) = parts[i];
+                if (BehemothPace.Gone(b.Lost, i)) continue;   // 0.23.0: that piece of his left arm has broken off
+                if (i is 5 or 8 && parts.Length >= 9) { DrawHand(draw, b, palmU, i == 5, mesh, signs, pos, rot); continue; }
                 draw.Add(new ModMesh(mesh, Matrix4x4.CreateScale(b.Scale) * Matrix4x4.CreateFromQuaternion(rot) * Matrix4x4.CreateTranslation(pos)));
+            }
+            if (parts.Length >= 9)
+            {
+                var sword = Place(SwordPlace(parts[1].Pos, parts[1].Rot, parts[8].Pos, parts[8].Rot, b.Scale, hold), b.Scale);
+                draw.Add(new ModMesh(SwordMesh, sword));
+                draw.Add(new ModMesh(RackMesh, Place(SwordPlace(parts[1].Pos, parts[1].Rot, parts[8].Pos, parts[8].Rot, b.Scale, 0f), b.Scale)));
+                if (hold > 0f) BladeLight(b.Id, sword, b.Scale, hold, dtAlt);
+                else _behemothEdge.Remove(b.Id);
+                if (b.ActionKind == global::PZA.AirCombat.Meitou.Behemoths.Slam) SlamCracks(b);
+                if (signs) PalmLight(b, palmU, parts[5].Pos, parts[8].Pos, parts[8].Rot);
+                if (b.Lost is >= 1 and <= 3) _show.Stump(b.Id, parts[6 - b.Lost].Pos, b.Scale);   // the stump smokes as he moves
             }
             // Festive display-only PZA Santa Hat fitted snugly onto Stobe's head with live LEAF-style 2-link wind + inertia cloth physics!
             if (ChristmasMode && parts.Length >= 3)
@@ -238,50 +471,63 @@ public sealed class AirFrame(ModContext context)
                 var tipRot = FromToY(hc.TipDir, midRot);
                 draw.Add(new ModMesh("pza_santa_hat_tip.mesh", Matrix4x4.CreateScale(b.Scale) * Matrix4x4.CreateFromQuaternion(tipRot) * Matrix4x4.CreateTranslation(tipAnchor)));
             }
-            // Kitbashed forearm heavy armaments (zero carriage/sandbags/chair):
-            // - Left outer forearm (parts[4]->parts[5]): Field Gun barrel + hydraulic recoil cradle bolted flush along outer armor
-            // - Right outer forearm (parts[7]->parts[8]): Flak Gun twin barrels + breech bolted flush along outer armor
+            // 0.25.2: his back jet boosters (the canon look, a setting): an engine on each side of his back, alight when his jets are
+            bool canon = AirSettings.Now.StobeCanon;
+            if (AirSettings.Now.StobeBoosters && parts.Length >= 2)
+            {
+                bool cased = canon && AirSettings.Now.LookThrusters;
+                float jet = cased ? StobeLook.ThrusterSize : 1f;
+                var jets = new List<ModMesh>(2);
+                for (int k = 0; k < 2; k++)
+                {
+                    jets.Add(new ModMesh(!cased ? StobeBooster.Mesh : k == 0 ? StobeLook.ThrusterL : StobeLook.ThrusterR, StobeBooster.Place(parts[1].Pos, parts[1].Rot, k == 0, b.Scale, cased)));
+                    if (!b.ThrustersOn) continue;
+                    var (mouth, dir) = StobeBooster.Mouth(parts[1].Pos, parts[1].Rot, k == 0, b.Scale, cased);
+                    float t = (float)(_now % 1000.0), beat = 1f + 0.10f * MathF.Sin(t * 37f + k * 2f + b.Id) + 0.06f * MathF.Sin(t * 83f + k);
+                    _boosterFlames.Add(new BlastShader.TracerNow(mouth + dir * (330f * b.Scale * jet * beat), mouth - dir * (30f * b.Scale * jet), 52f * b.Scale * jet, 1.5f * beat, 0.03f, 2f, t * 5f + k * 1.7f + b.Id));
+                }
+                context.Meshes.Draw($"behemothjets{b.Id}", jets);
+            }
+            // His arm cannons: one heavy barrel on the back of each forearm, over the fist; the barrel slides back as it fires
             if (b.ArmGuns && parts.Length >= 9)
             {
-                static Matrix4x4 ArmCannonPose(Vector3 origin, Vector3 dirDownArm, Vector3 outNormal, float scale)
+                var guns = new List<ModMesh>(4);   // a key of their own: bolted on or off, the rest of him does not fade
+                for (int k = 0; k < 2; k++)
                 {
-                    var z = Vector3.Normalize(dirDownArm);
-                    var x = Vector3.Normalize(Vector3.Cross(outNormal, z));
-                    var y = Vector3.Cross(z, x);
-                    return new Matrix4x4(
-                        x.X * scale, x.Y * scale, x.Z * scale, 0f,
-                        y.X * scale, y.Y * scale, y.Z * scale, 0f,
-                        z.X * scale, z.Y * scale, z.Z * scale, 0f,
-                        origin.X, origin.Y, origin.Z, 1f);
+                    int arm = k == 0 ? 4 : 7;
+                    if (BehemothPace.Gone(b.Lost, arm)) continue;   // it went with his forearm
+                    bool fresh = canon && (k == 0 ? AirSettings.Now.LookFieldGun : AirSettings.Now.LookHowitzer);
+                    var gun = StobeLook.Gun(k == 0);
+                    var (cradle, barrel) = StobeCannon.Place(parts[arm].Pos, parts[arm].Rot, parts[arm + 1].Pos, k == 0, b.Scale, StobeCannon.Kick(b, k == 0), fresh ? gun.Slide : StobeCannon.Slide);
+                    guns.Add(new ModMesh(!fresh ? StobeCannon.Mesh : k == 0 ? StobeLook.FieldGun : StobeLook.Howitzer, cradle));
+                    guns.Add(new ModMesh(!fresh ? StobeCannon.BarrelMesh : k == 0 ? StobeLook.FieldBarrel : StobeLook.HowitzerBarrel, barrel));
+                    if (fresh)   // the shell starts where the older, longer barrel ended (the simulation's place): its flash is drawn at this one's mouth
+                        _muzzles.Add((StobeCannon.Muzzle(parts[arm].Pos, parts[arm].Rot, parts[arm + 1].Pos, k == 0, b.Scale).Pos,
+                            StobeCannon.Muzzle(parts[arm].Pos, parts[arm].Rot, parts[arm + 1].Pos, k == 0, b.Scale, gun.Axis, gun.MuzzleZ).Pos, 240f * b.Scale));   // as far as the wrist: a shot at something close starts there
                 }
-
-                // Left outer forearm: Field Gun (barrel + recoil cylinder)
-                var axisL = Vector3.Normalize(parts[5].Pos - parts[4].Pos);
-                var outL = Vector3.Normalize(Vector3.Transform(new Vector3(0.892f, 0.45f, 0f), parts[4].Rot));
-                var mountL = Vector3.Lerp(parts[4].Pos, parts[5].Pos, 0.42f) + outL * (34f * b.Scale);
-                var fieldMat = ArmCannonPose(mountL, axisL, outL, b.Scale * 6.0f);
-                draw.Add(new ModMesh(ArtilleryRig.Field.Barrel, fieldMat));
-                draw.Add(new ModMesh(ArtilleryRig.Field.Recoil, Matrix4x4.CreateTranslation(ArtilleryRig.Field.RecoilAt) * fieldMat));
-
-                // Right outer forearm: Flak Gun barrels + breech (breech extends -6.7 u below trunnion -> +56 u offset seats flush on outer ~24 u forearm)
-                var axisR = Vector3.Normalize(parts[8].Pos - parts[7].Pos);
-                var outR = Vector3.Normalize(Vector3.Transform(new Vector3(-0.892f, 0.45f, 0f), parts[7].Rot));
-                var mountR = Vector3.Lerp(parts[7].Pos, parts[8].Pos, 0.42f) + outR * (56f * b.Scale);
-                var flakMat = ArmCannonPose(mountR, axisR, outR, b.Scale * 5.6f);
-                draw.Add(new ModMesh(FlakMeshes[2], flakMat));
+                context.Meshes.Draw($"behemothguns{b.Id}", guns);
             }
+            bool tarp = false;
+            if (canon && AirSettings.Now.LookTarp)   // 0.28.0: the cloth is LEAF's; without it he keeps the plate
+            {
+                _tarps.Look(_now);
+                tarp = _tarps.Draw(context.Meshes, b, parts, hold < 0.05f);
+            }
+            if (canon && parts.Length >= 15) CanonLook(b, parts, draw, tarp);
             context.Meshes.Draw($"behemoth{b.Id}", [.. draw]);
             // Compact recessed blue-phosphorous nuclear chest core with strong heartbeat pulse (parts[1] = Torso)
             Vector3 chestCenter = default;
             if (parts.Length >= 2 && _behemothCores.Count < BlastShader.CoreSlots)
             {
-                chestCenter = parts[1].Pos + Vector3.Transform(new Vector3(0f, 122f, 60f) * b.Scale, parts[1].Rot);
+                bool open = canon && AirSettings.Now.LookCore;   // 0.26.0: the bulb in its housing
+                chestCenter = parts[1].Pos + Vector3.Transform((open ? StobeLook.CoreAt : new Vector3(0f, 122f, 60f)) * b.Scale, parts[1].Rot);
                 bool surge = b.ThrustersOn || b.ActionKind is 3 or 4 or 5;
                 float speed = b.ActionKind == 5 ? 9.5f : surge ? 4.4f : 2.1f;
                 float wave = 0.5f + 0.5f * MathF.Sin((float)_now * speed + b.Id * 1.7f);
                 float beat = wave * wave * wave;   // dramatic dim-to-bright nuclear reactor heartbeat pulse!
                 float pulse = b.ActionKind == 5 ? (1.45f + 1.15f * beat) : surge ? (0.62f + 0.92f * beat) : (0.32f + 0.96f * beat);
-                _behemothCores.Add(new BlastShader.CoreNow(chestCenter, 24f * b.Scale, pulse, 145f * b.Scale, b.Team != 0 ? 3f : 0f));
+                pulse *= BehemothEyes.Power(b, _now);
+                _behemothCores.Add(new BlastShader.CoreNow(chestCenter, (open ? StobeLook.CoreGlow : 24f) * b.Scale, pulse, 145f * b.Scale, b.Team != 0 ? 3f : 0f));
             }
             // Living Robot Eyes (adapted from TimeLight Living Eyes by pizzy00): breathing optical lenses, shutter blinks,
             // ballistic saccades, voice-reactive flare, and calm-amber -> alert-cyan -> battle-crimson mood shift!
@@ -295,7 +541,7 @@ public sealed class AirFrame(ModContext context)
                 var eyeR = parts[2].Pos + Vector3.Transform((new Vector3(-39.8f, 61.9f, 110.5f) + eyeOut.LocalOffsetR) * b.Scale, parts[2].Rot);
                 float eyeRad = 11.5f * b.Scale * eyeOut.RadiusScale;
                 float eyeReach = 68f * b.Scale;
-                float eyeModeL = eyeOut.Mode, eyeModeR = eyeOut.Mode, eyeInt = eyeOut.Intensity;
+                float eyeModeL = eyeOut.Mode, eyeModeR = eyeOut.Mode, eyeInt = eyeOut.Intensity * BehemothEyes.Power(b, _now);
                 if (ChristmasMode && b.ActionKind is 3 or 4)
                 {
                     // Christmas missile launch flicker: alternating crimson RED (3) and emerald GREEN (5)!
@@ -398,7 +644,10 @@ public sealed class AirFrame(ModContext context)
         {
             if (!AirMath.Ok(d.Pos)) continue;
             var m = Matrix4x4.CreateScale(d.Scale) * Matrix4x4.CreateFromQuaternion(d.Rot) * Matrix4x4.CreateTranslation(d.Pos);
-            context.Meshes.Draw($"bdebris{d.Id}", [new ModMesh(d.Mesh, m)]);
+            var piece = new List<ModMesh>(6) { new(d.Mesh, m) };
+            if (d.Mesh == BehemothRig.Torso) piece.Add(new ModMesh(RackMesh, Place(SwordPlace(d.Pos, d.Rot, default, Quaternion.Identity, d.Scale, 0f), d.Scale)));
+            PieceLook(d, m, piece);
+            context.Meshes.Draw($"bdebris{d.Id}", piece);
         }
     }
     /// <summary>Display-only toggleable Christmas demo mode: Stobe's Santa Hat + Santa's Sleigh & Rudolph Reindeer missiles + Candy Cane & Present bursts (zero StateHash impact).</summary>
@@ -645,6 +894,12 @@ public sealed class AirFrame(ModContext context)
                 _townAsked = _now;
                 context.Enqueue(new ChargeCommand("town", wantTown ? 1 : 0) { Tick = frame.Tick + 1 });
             }
+            bool wantFlak = AirSettings.Now.FlakGround;
+            if (!NetLink.Joined && view.FlakGround != wantFlak && _now - _flakAsked > 1.0)
+            {
+                _flakAsked = _now;
+                context.Enqueue(new ChargeCommand("flakground", wantFlak ? 1 : 0) { Tick = frame.Tick + 1 });
+            }
             bool wantFalls = AirSettings.Now.BuildingDamage;
             if (!NetLink.Joined && view.BuildingDamage != wantFalls && _now - _fallsAsked > 1.0)
             {
@@ -795,6 +1050,8 @@ public sealed class AirFrame(ModContext context)
                 context.KeepEffect("kenshi_smoke1", EffectAnchor.Tracked($"lf.s{lf.Id}", lf.At + new Vector3(0f, 6f, 0f)).Sized(1.1f * rem), 0.85f);
             }
 
+            foreach (var f in _boosterFlames) if (_tracers.Count < BlastShader.TracerSlots) _tracers.Add(f);
+            PhosphorStreaks(view, frame.Alpha);   // 0.25.1: before the scene is handed over: its streaks ride in the tracer slots
             BlastShader.Now = new BlastShader.Scene(blasts, jolt, _behemothCores.Count > 0 ? [.. _behemothCores] : null, _ascentBlur, _behemothBeams.Count > 0 ? [.. _behemothBeams] : null, _missileWakes.Count > 0 ? [.. _missileWakes] : null, _tracers.Count > 0 ? [.. _tracers] : null);
             // 0.15.1: the rendered smoke burst and fireball (FlipbookShader)
             var st = AirSettings.Now;
@@ -815,6 +1072,7 @@ public sealed class AirFrame(ModContext context)
             FlipbookShader.Haze = st.Flipbooks ? [.. (after > 0f ? Hazes(_flips.Aftermaths(sim), after, st) : []), .. GasLooks(view)] : [];
             GasEffects(view);
             SmokeEffects(view);
+            PhosphorEffects(view, frame.Alpha, st.Flipbooks);
             DrawRaillines(view);
             DrawFractureBastions(view);
             DrawShoulderRpg();
@@ -1028,7 +1286,7 @@ public sealed class AirFrame(ModContext context)
     /// 0.8.2 (user 2026-12-09: the howitzer's shot "looks lame coming out"; "really good particle effects"): every blast is several of the game's
     /// own particle systems layered (flash, fire, a smoke column that lingers, sparks, a kicked-up dust ring), sized by the weapon.
     /// </summary>
-    bool Burst(Fx fx)
+    bool Burst(Fx fx, AirView view)
     {
         var at = fx.At;
         string dust = context.GroundEffect(at) ?? "Dustkick01";
@@ -1049,6 +1307,20 @@ public sealed class AirFrame(ModContext context)
                      | Layer("bigblacksmoke", at, 2.5f, 1.0f) | Layer(dust, at, 1.0f, 5.5f, true) | Layer("DustKick_Wisps", at, 1.5f, 3.5f, true);
             case 6:   // a big shell, a classic IED or mine: the show at half size
                 return _show.Big(at, fx.Seq, _simNow, 0.5f, Rendered);
+            case 26:  // 0.20.0: Stobe's ground slam: a wall of the ground's dust rolls out, no fire
+                return _show.Slam(at, fx.Seq, _simNow, SlamScale(view, at));
+            case 30 or 31 or 32:  // 0.22.0: Stobe sets a foot down (its sound is the footstep blast's)
+                return _show.Step(at, _simNow, fx.Kind == 30 ? BehemothRig.ScaleIronGiant : fx.Kind == 31 ? BehemothRig.ScaleTitan : BehemothRig.ScaleCanon);
+            case 27:  // 0.21.0: Stobe's lightning palm lands: sparks and dust, no fire (its light is PalmLight's)
+            {
+                float size = MathF.Min(MathF.Sqrt(Math.Clamp(SlamScale(view, at) / BehemothRig.ScaleIronGiant, 0.3f, 4.5f)), 1.8f);
+                return Layer("kenshi_sparks", at, 0.6f, 2.4f * size) | Layer("kenshi_smoke_with_sparks", at, 0.8f, 1.3f * size) | Layer(dust, at, 0.9f, 3.2f * size, true)
+                     | Layer("DustKick_Wisps", at, 1.4f, 2.4f * size, true);
+            }
+            case 28:  // a hand sign locks: a spark between his hands
+                return Layer("kenshi_sparks", at, 0.15f, 0.5f);
+            case 29:  // the lightning's chirp: heard only
+                return true;
             case 9:   // a big IED or mine (0.9.3: the staged show in the style the user asked for, BlastShow)
                 return _show.Big(at, fx.Seq, _simNow, 1f, Rendered);
             case 16:  // 0.17.32: with volumetric/HD blasts on, skip the 3 giant legacy full-res particle emitters that caused impact-frame overdraw
@@ -1102,7 +1374,7 @@ public sealed class AirFrame(ModContext context)
     }
 
     double _lastLaserSound = double.NegativeInfinity;
-    double _sizeAsked = double.NegativeInfinity, _fallsAsked = double.NegativeInfinity, _townAsked = double.NegativeInfinity, _deadManAsked = double.NegativeInfinity;
+    double _sizeAsked = double.NegativeInfinity, _flakAsked = double.NegativeInfinity, _fallsAsked = double.NegativeInfinity, _townAsked = double.NegativeInfinity, _deadManAsked = double.NegativeInfinity;
     double _vestBlink = double.NegativeInfinity, _ruinsAsked = double.NegativeInfinity;
     /// <summary>0.17.11: the player's people's vests as last seen (id -> where); one gone with an IED blast beside it went off (ShellCam.HoldBlast).</summary>
     readonly Dictionary<int, Vector3> _vests = [];
@@ -1174,19 +1446,31 @@ public sealed class AirFrame(ModContext context)
         }
     }
     readonly RagdollLink _ragdoll = new();
+    readonly TarpLink _tarps = new();   // 0.28.0
     BlastShow? _showMade;
     BlastShow _show => _showMade ??= new BlastShow(context);
     double _simNow;
+
+    /// <summary>The scale of the Behemoth whose slam struck at <paramref name="at"/>.</summary>
+    static float SlamScale(AirView view, Vector3 at)
+    {
+        float scale = BehemothRig.ScaleIronGiant, best = float.MaxValue;
+        foreach (var b in view.Behemoths)
+            if (global::PZA.AirCombat.Meitou.Behemoths.FullClip(b.ActionKind) && Vector3.DistanceSquared(b.Pos, at) is var d && d < best) { best = d; scale = b.Scale; }
+        return scale;
+    }
 
     void Bursts(AirView view)
     {
         // 0.7.1: a load restarts the numbers: without this nothing was drawn or heard until they passed the old game's last
         if (view.Fx.Length > 0 && view.Fx[^1].Seq < _lastFx) { _lastFx = -1; _blasts.Clear(); _flips.Clear(); _collapse.Clear(); }
-        foreach (var fx in view.Fx)
+        foreach (var raw in view.Fx)
         {
-            if (fx.Seq <= _lastFx) continue;
+            if (raw.Seq <= _lastFx) continue;
+            var fx = raw with { At = AtMuzzle(raw) };
             _lastFx = fx.Seq;
             _blasts.Add(fx.Kind, fx.At, SimSeconds(view.Tick, 0f));
+            _tarps.Blast(fx.Kind, fx.At);
             _flips.Add(fx.Kind, fx.At, SimSeconds(view.Tick, 0f));
             if (fx.Kind == 16)
             {
@@ -1203,6 +1487,29 @@ public sealed class AirFrame(ModContext context)
                 float decalSz = fx.Kind == 16 ? 160f : fx.Kind is 9 or 14 or 18 ? 72f : 42f;
                 context.AddTerrainDecal(global::Meitou.Data.World.TerrainDecalType.Pool, fx.At, Vector2.UnitY, decalSz, 0xC8141210u, 220f);
             }
+            if (fx.Kind == 27)
+            {
+                // a scorch under the palm when it lands near the ground
+                float size = 90f * SlamScale(view, fx.At) + 20f;
+                foreach (var b in view.Behemoths)
+                    if (b.ActionKind == global::PZA.AirCombat.Meitou.Behemoths.Palm && b.PalmLow && Vector3.Distance(b.Pos, fx.At) < 900f * b.Scale)
+                    {
+                        context.AddTerrainDecal(global::Meitou.Data.World.TerrainDecalType.Pool, fx.At with { Y = b.Pos.Y }, Vector2.UnitY, size, 0xB4141216u, 160f);
+                        break;
+                    }
+            }
+            if (fx.Kind == 26)
+            {
+                // the split ground: a dark mark at the blade and streaks out of it
+                float size = 230f * SlamScale(view, fx.At);
+                context.AddTerrainDecal(global::Meitou.Data.World.TerrainDecalType.Pool, fx.At, Vector2.UnitY, size, 0xB4181512u, 200f);
+                for (int i = 0; i < 5; i++)
+                {
+                    float a = (i + 0.3f * (fx.Seq % 7)) * MathF.Tau / 5f;
+                    var dir = new Vector2(MathF.Cos(a), MathF.Sin(a));
+                    context.AddTerrainDecal(global::Meitou.Data.World.TerrainDecalType.Splash, fx.At + new Vector3(dir.X, 0f, dir.Y) * (size * 0.7f), dir, size * 0.6f, 0xA01A1714u, 160f);
+                }
+            }
             if (fx.Kind == 11)
             {
                 if (_collapse.OnCollapse(fx.At, fx.Seq, _now, context))
@@ -1210,9 +1517,9 @@ public sealed class AirFrame(ModContext context)
             }
             if (ChristmasMode && fx.Kind is 0 or 1 or 2 or 6 or 9 or 11 or 13 or 14 or 16 or 18)
                 SpawnXmasBurst(fx.At, fx.Kind, fx.Seq);
-            bool played = Burst(fx);
+            bool played = Burst(fx, view);
             Counters.Add(played ? "draw.burst" : "draw.burst_missing");
-            if (fx.Kind == 10 || fx.Kind == 15 || fx.Kind == 23) continue;   // 10: building creak (no synth thud); 15: building puff; 23: metallic armor spark
+            if (fx.Kind is 10 or 15 or 23 or 30 or 31 or 32) continue;   // 10: building creak (no synth thud); 15: building puff; 23: metallic armor spark
             if (fx.Kind == 20)
             {
                 // Continuous sci-fi plasma laser hum (throttled so 0.22 s damage ticks never stack or play gunshots!)
@@ -1233,6 +1540,17 @@ public sealed class AirFrame(ModContext context)
                     Counters.Add("sound.beaconbeep");
                 }
                 continue;
+            }
+            if (fx.Kind is 27 or 28 or 29)
+            {
+                // 0.21.0: the lightning palm: a zap on each sign, the chirping charge and dash, a crack of it over the blow
+                var arc = fx.Kind == 28 ? SynthKind.Zap : SynthKind.Chirp;
+                if (Voices() < MaxVoices && context.Streams.Play(new Synth(arc, (uint)fx.Seq * 2654435761u), Synth.Rate, PlaceSound(fx.At, 1f).At, fx.Kind == 28 ? 0f : 4f, 2200f) is { } zs)
+                {
+                    _shots.Add((zs, _now + Synth.Length(arc)));
+                    Counters.Add("sound." + arc.ToString().ToLowerInvariant());
+                }
+                if (fx.Kind != 27) continue;
             }
             if (fx.Kind == 25)
             {
@@ -1260,7 +1578,7 @@ public sealed class AirFrame(ModContext context)
                 if (n > 0) Counters.Add("birds.hit_estimate");
             }
             if (Recorded(fx)) continue;
-            var kind = fx.Kind switch { 0 or 1 or 6 or 9 or 13 or 14 => SynthKind.Crack, 2 or 10 or 11 => SynthKind.Thud, _ => SynthKind.Whoosh };
+            var kind = fx.Kind switch { 0 or 1 or 6 or 9 or 13 or 14 => SynthKind.Crack, 2 or 10 or 11 or 26 or 27 => SynthKind.Thud, _ => SynthKind.Whoosh };
             if (Voices() < MaxVoices && context.Streams.Play(new Synth(kind, (uint)fx.Seq * 2246822519u), Synth.Rate, PlaceSound(fx.At, 1f).At, kind == SynthKind.Crack ? 2f : -2f, 1200f) is { } s)
             {
                 _shots.Add((s, _now + Synth.Length(kind)));
@@ -1320,6 +1638,8 @@ public sealed class AirFrame(ModContext context)
             6 => ("sounds/blast_big.wav", 1.0f),
             9 => ("sounds/blast_big.wav", 1.0f),
             11 => ("sounds/blast_big.wav", 0.55f),
+            27 => ("sounds/blast_big.wav", 0.75f),  // 0.21.0: the lightning palm, under its crackle
+            26 => ("sounds/blast_big.wav", 0.9f),   // 0.20.0: the ground slam, with the debris after it
             12 => (CarbineShots.Sound, 1.0f),   // 0.14.0: the Scrap Carbine fired by hand (Carbines)
             _ => null,
         };
@@ -1327,6 +1647,7 @@ public sealed class AirFrame(ModContext context)
         var (at, volume) = PlaceSound(fx.At, s.Volume);
         bool ok = context.PostSound(s.File, EffectAnchor.At(at), volume);
         Counters.Add(ok ? "sound.wav" : "sound.wav_failed");
+        if (ok && fx.Kind == 26) _show.AfterSound(_simNow + 0.12, () => context.PostSound("sounds/blast_near_debris.wav", EffectAnchor.At(PlaceSound(fx.At, 0.7f).At), 0.7f));
         return ok;
     }
 
@@ -1416,6 +1737,7 @@ public sealed class AirFrame(ModContext context)
     {
         foreach (var m in view.Mounts)
         {
+            if (m.OnWall) continue;   // 0.29.0: a building of the game's: it draws it (WallTurret.cs turns its parts)
             // 0.7.0: a carried gun is drawn small on its carrier's back
             var haul = m.Hauler.IsNone ? Matrix4x4.Identity : OnBack(m.At, m.Yaw);
             if (m.Kind == GunKind.Trebuchet)
@@ -1578,7 +1900,7 @@ public sealed class AirFrame(ModContext context)
     // (yellow in range, red out of it) and a full-screen overlay takes the next click: left on the ground orders the gun onto that spot
     // (MountCommand "spot", as the console's "air spot"), right cancels. No new key (every free Shift letter is taken by PZA's mods).
 
-    enum AimMode : byte { None, Gun, Eye, Behemoth, Rpg, Smoke, Rail }
+    enum AimMode : byte { None, Gun, Eye, Behemoth, Rpg, Smoke, Rail, Place, Missile, Drone }
     AimMode _aimMode;
     int _aimGun;
     EyeKind _aimEyeKind;
@@ -1603,7 +1925,7 @@ public sealed class AirFrame(ModContext context)
         (_aimMode, _aimGun, _aimSend, _aimTick, _aimPoint) = (AimMode.Gun, gun, send, tick, null);
         _aimWaitRelease = true;
         send(new MountCommand("hold", gun) { Tick = tick() + 1 });   // 0.17.1: the gun holds its fire while the spot is chosen
-        AirCombatApi.AimingNow = true;   // 0.8.1: WASD's Gun view stays out while a spot is being chosen
+        FoundryApi.AimingNow = true;   // 0.8.1: WASD's Gun view stays out while a spot is being chosen
         Counters.Add("aim.start");
         Log.Line($"aim: choosing a spot for gun {gun}");
     }
@@ -1614,7 +1936,7 @@ public sealed class AirFrame(ModContext context)
         CancelAim();
         (_aimMode, _aimEyeKind, _aimThrower, _aimSend, _aimTick, _aimPoint) = (AimMode.Eye, kind, thrower, send, tick, null);
         _aimWaitRelease = true;
-        AirCombatApi.AimingNow = true;
+        FoundryApi.AimingNow = true;
         Counters.Add("aim.eye_start");
         Log.Line($"aim: choosing orbital target for {OrbitalEye.Name(kind)}");
     }
@@ -1625,7 +1947,7 @@ public sealed class AirFrame(ModContext context)
         CancelAim();
         (_aimMode, _aimBehemothId, _aimBehemothVerb, _aimSend, _aimTick, _aimPoint) = (AimMode.Behemoth, behemothId, verb, send, tick, null);
         _aimWaitRelease = true;
-        AirCombatApi.AimingNow = true;
+        FoundryApi.AimingNow = true;
         Counters.Add("aim.behemoth_start");
         Log.Line($"aim: choosing spot for behemoth {behemothId} {verb}");
     }
@@ -1636,7 +1958,7 @@ public sealed class AirFrame(ModContext context)
         CancelAim();
         (_aimMode, _aimThrower, _aimSend, _aimTick, _aimPoint) = (AimMode.Rpg, shooter, send, tick, null);
         _aimWaitRelease = true;
-        AirCombatApi.AimingNow = true;
+        FoundryApi.AimingNow = true;
         Counters.Add("aim.rpg_start");
         Log.Line("aim: choosing target for Scrap RPG");
     }
@@ -1647,7 +1969,7 @@ public sealed class AirFrame(ModContext context)
         CancelAim();
         (_aimMode, _aimSmokeColor, _aimThrower, _aimSend, _aimTick, _aimPoint) = (AimMode.Smoke, color, thrower, send, tick, null);
         _aimWaitRelease = true;
-        AirCombatApi.AimingNow = true;
+        FoundryApi.AimingNow = true;
         Counters.Add("aim.smoke_start");
         Log.Line($"aim: choosing spot for {SmokeClouds.ColorName(color)} smoke grenade");
     }
@@ -1658,10 +1980,137 @@ public sealed class AirFrame(ModContext context)
         CancelAim();
         (_aimMode, _aimSend, _aimTick, _aimPoint) = (AimMode.Rail, send, tick, null);
         _aimWaitRelease = true;
-        AirCombatApi.AimingNow = true;
+        FoundryApi.AimingNow = true;
         Counters.Add("aim.rail_start");
         Log.Line("aim: click ground to lay rail track node");
     }
+
+    // 0.30.0: the BUILD tab: PlaceRule's things under the pointer. A press takes the spot, the release places it; dragged in between, it turns
+    PlaceKind _placeKind;
+    byte _launchWarhead;
+    int _aimDrone, _placeIdle;
+    bool _placeHeld, _placeShift;
+    Vector3 _placeAt;
+    float _placeYaw;
+
+    /// <summary>What is being placed now (null: nothing).</summary>
+    public PlaceKind? Placing => _aimMode == AimMode.Place ? _placeKind : null;
+    /// <summary>The panel stays open during this aim: it takes the clicks on itself (0.30.0).</summary>
+    public bool AimKeepsPanel => _aimMode is AimMode.Place or AimMode.Missile or AimMode.Drone or AimMode.Rail;
+    /// <summary>The railway's track nodes are being laid.</summary>
+    public bool LayingTrack => _aimMode == AimMode.Rail;
+    /// <summary>The warhead being aimed (0 missile, 1 gas, 2 MIRV; -1: none), and whether a drone's spot is.</summary>
+    public int AimingWarhead => _aimMode == AimMode.Missile ? _launchWarhead : -1;
+    public bool AimingDrone => _aimMode == AimMode.Drone;
+
+    /// <summary>Starts placing <paramref name="kind"/>: the ring follows the pointer, a click puts it there.</summary>
+    public void StartPlace(PlaceKind kind, Action<global::Meitou.Simulation.SimCommand> send, Func<long> tick)
+    {
+        CancelAim();
+        (_aimMode, _placeKind, _aimSend, _aimTick, _aimPoint, _placeHeld) = (AimMode.Place, kind, send, tick, null, false);
+        _aimWaitRelease = true;
+        FoundryApi.AimingNow = true;
+        Counters.Add("place.start");
+        Log.Line($"place: choosing a spot for a {kind}");
+    }
+
+    /// <summary>Starts choosing the target of the nearest ready silo's missile (0 the big one, 1 gas, 2 MIRV).</summary>
+    public void StartMissileAim(byte warhead, Action<global::Meitou.Simulation.SimCommand> send, Func<long> tick)
+    {
+        CancelAim();
+        (_aimMode, _launchWarhead, _aimSend, _aimTick, _aimPoint) = (AimMode.Missile, warhead, send, tick, null);
+        _aimWaitRelease = true;
+        FoundryApi.AimingNow = true;
+        Counters.Add("aim.missile_start");
+    }
+
+    /// <summary>Starts choosing where a drone circles: drone <paramref name="drone"/>, or (0) a new one launched by <paramref name="pilot"/>.</summary>
+    public void StartDroneAim(int drone, global::Meitou.Simulation.CharacterId pilot, Action<global::Meitou.Simulation.SimCommand> send, Func<long> tick)
+    {
+        CancelAim();
+        (_aimMode, _aimDrone, _aimThrower, _aimSend, _aimTick, _aimPoint) = (AimMode.Drone, drone, pilot, send, tick, null);
+        _aimWaitRelease = true;
+        FoundryApi.AimingNow = true;
+        Counters.Add("aim.drone_start");
+    }
+
+    /// <summary>The player's nearest silo that is ready to fire at <paramref name="at"/> (0: none; <paramref name="near"/>: one is, but too close).</summary>
+    static int ReadySilo(AirView v, Vector3 at, out bool near)
+    {
+        var own = v.Silos.Where(s => s.Faction == v.PlayerFaction && s.Reload <= 0f).OrderBy(s => Vector3.Distance(s.At, at)).ToArray();
+        int id = own.FirstOrDefault(s => Ballistic.Range(s.At, at) >= Ballistic.MinRange).Id;
+        near = own.Length > 0 && id == 0;
+        return id;
+    }
+
+    /// <summary>One frame of placing: the ring and the arrow, and the held click's turn and end.</summary>
+    void PlaceFrame(AirView view, ModFrame f)
+    {
+        if (Dock?.Full(_placeKind, view) == true) { CancelAim(); return; }
+        _placeShift = f.Shift;
+        var at = _placeHeld ? _placeAt : _aimPoint;
+        if (at is not { } p) return;
+        float rest;
+        if (_placeHeld) rest = _placeYaw;
+        else
+        {
+            var stander = f.Selected.Count > 0 ? _snapshot?.Characters.FirstOrDefault(c => c.Id == f.Selected[0]) : null;
+            _placeYaw = rest = PlayerSay.FaceYaw(stander?.Position ?? f.CameraEye, p);
+        }
+        float yaw = PlaceRule.Yaw(_placeKind, p, _placeHeld ? _aimPoint : null, rest), r = PlaceRule.Radius(_placeKind);
+        bool over = !_placeHeld && Dock?.Over(f) == true;
+        if (!over)
+        {
+            var lie = (X: 0f, Z: 0f, Lift: 0f);
+            try { lie = PlaceRule.Lie(context.Terrain.HeightAt, p, r); }
+            catch (Exception e) { Log.Exception("place.lie", e); }
+            var slope = Matrix4x4.Identity;
+            (slope.M12, slope.M32) = (lie.X, lie.Z);   // leans with the ground; from above it stays a circle
+            var spot = Matrix4x4.CreateScale(r, 1, r) * Matrix4x4.CreateRotationY(yaw) * slope * Matrix4x4.CreateTranslation(p + new Vector3(0, 2f + lie.Lift, 0));
+            context.Meshes.Draw("aimring", [new ModMesh(PlaceRing, spot), .. PlaceRule.Turns(_placeKind) ? [new ModMesh(PlaceArrow, spot)] : Array.Empty<ModMesh>()]);
+            Counters.Add("draw.placering");
+        }
+        if (!_placeHeld) return;
+        // the overlay's own release ends it (AimClick); with the HUD hidden, or if that event went elsewhere, the button itself does
+        _placeIdle = f.Held(global::Meitou.Game.Host.Input.MouseButton.Left) ? 0 : _placeIdle + 1;
+        if (_placeIdle >= (f.UiVisible ? 4 : 1)) PlaceDone();
+    }
+
+    /// <summary>The click on the ground: the spot is taken; the thing is placed when the button goes up.</summary>
+    void PlacePress()
+    {
+        if (_placeHeld) return;
+        if (_aimPoint is not { } p) { Counters.Add("aim.click_refused"); return; }
+        (_placeHeld, _placeAt, _placeIdle) = (true, p, 0);
+    }
+
+    void PlaceDone()
+    {
+        if (!_placeHeld || _aimSend is not { } send || _aimTick is not { } tick) return;
+        _placeHeld = false;
+        float yaw = PlaceRule.Yaw(_placeKind, _placeAt, _aimPoint, _placeYaw);
+        var at = new Vector3(_placeAt.X, float.NaN, _placeAt.Z);
+        long next = tick() + 1;
+        var who = _placer;
+        global::Meitou.Simulation.SimCommand cmd = _placeKind switch
+        {
+            PlaceKind.Silo => new SiloCommand("place", 0, at, yaw, Placer: who) { Tick = next },
+            PlaceKind.Mine => new ChargeCommand("plant", 0, at, Trigger.Pressure, 0, who, Mine: true) { Tick = next },
+            PlaceKind.Minefield when PlaceRule.Field(at, yaw) is var (from, to) => new ChargeCommand("minefield", 0, from, Trigger.Pressure, 0, who, Mine: true)
+                { To = to, Rows = PlaceRule.FieldRows, Spacing = PlaceRule.FieldSpacing, Tick = next },
+            PlaceKind.Bastion => new FractureCommand("spawn", at, yaw) { Tick = next },
+            PlaceKind.TrainLoop => new RailCommand("demo_loop", at) { Tick = next },
+            PlaceKind.TunnelLoop => new RailCommand("tunnel_loop", at) { Tick = next },
+            _ => new MountCommand("place", 0, at, yaw) { Kind = PlaceRule.Gun(_placeKind), Tick = next },
+        };
+        send(cmd);
+        Counters.Add("place." + _placeKind.ToString().ToLowerInvariant());
+        Log.Line($"place: {_placeKind} at {AirSystem.V(_placeAt)} facing {yaw:0.00} rad{(_placeShift ? ", another one next" : "")}");
+        if (_placeShift && _placeKind is not (PlaceKind.TrainLoop or PlaceKind.TunnelLoop)) return;   // Shift: another one (a loop clears the one before)
+        EndAim();
+    }
+
+    global::Meitou.Simulation.CharacterId _placer = global::Meitou.Simulation.CharacterId.None;
 
     /// <summary>Stops aiming without an order.</summary>
     public void CancelAim()
@@ -1670,23 +2119,49 @@ public sealed class AirFrame(ModContext context)
         Counters.Add("aim.cancel");
         if (_aimMode == AimMode.Gun && _aimGun != 0 && _aimSend is { } send && _aimTick is { } tick)
             send(new MountCommand("unhold", _aimGun) { Tick = tick() + 1 });   // 0.17.1
+        EndAim();
+    }
+
+    void EndAim()
+    {
         _aimMode = AimMode.None;
+        _placeHeld = false;
         _aimGun = 0;
         _aimBehemothId = 0;
         _aimBehemothVerb = "";
-        AirCombatApi.AimingNow = false;
+        FoundryApi.AimingNow = false;
     }
 
     /// <summary>This frame's ground point under the pointer and its ring, while aiming.</summary>
     void Aim(AirView view, ModFrame f)
     {
         if (_aimMode == AimMode.None) return;
+        _overPanel = AimKeepsPanel && Dock?.Over(f) == true;
         _aimPoint = (MovePoint(f) is { } hit && AirMath.Ok(hit) ? (Vector3?)hit : null)
             ?? GroundAim.Under(f.Project, f.CameraEye, f.CameraTarget, f.Pointer, f.CameraTarget.Y);
+        _placer = f.Selected.Count > 0 ? f.Selected[0] : global::Meitou.Simulation.CharacterId.None;
+        if (_aimMode == AimMode.Place)
+        {
+            PlaceFrame(view, f);
+            if (_aimMode == AimMode.Place && !f.UiVisible && !_placeHeld) HiddenClicks(f);
+            else (_f7AimLmb, _f7AimRmb) = (true, true);
+            return;
+        }
         if (_aimPoint is not { } p) return;
 
         float r;
-        if (_aimMode == AimMode.Gun)
+        if (_aimMode == AimMode.Missile)
+        {
+            int silo = ReadySilo(view, p, out _);
+            _aimRange = view.Silos.FirstOrDefault(s => s.Id == silo) is { Id: > 0 } sv ? Ballistic.Range(sv.At, p) : 0f;
+            _aimInRange = silo != 0;
+            r = _launchWarhead == 1 ? 300f : 700f;
+        }
+        else if (_aimMode == AimMode.Drone)
+        {
+            (_aimRange, _aimInRange, r) = (0f, true, 300f);
+        }
+        else if (_aimMode == AimMode.Gun)
         {
             var m = view.Mounts.FirstOrDefault(x => x.Id == _aimGun);
             if (m.Id != _aimGun || GunSpec.Of(m.Kind) is not { } g) { CancelAim(); return; }
@@ -1727,7 +2202,7 @@ public sealed class AirFrame(ModContext context)
             if (bh.Id == 0) { CancelAim(); return; }
             _aimRange = Vector2.Distance(new Vector2(p.X, p.Z), new Vector2(bh.Pos.X, bh.Pos.Z));
             _aimInRange = true;
-            r = _aimBehemothVerb switch { "strike" => 320f, "laser" => 150f, "fire" => 95f, _ => 55f };
+            r = _aimBehemothVerb switch { "strike" => 320f, "laser" => 150f, "palm" => 70f, "wp" => 420f, "fire" => 95f, _ => 55f };
         }
         // the blast's own ring, and a marker ring that grows with the distance from the eye (about 1/25 of it) so the spot reads from afar
         float far = Vector3.Distance(f.CameraEye, p), mark = Math.Max(r * 1.6f, far / 25f);
@@ -1737,7 +2212,16 @@ public sealed class AirFrame(ModContext context)
         Counters.Add("draw.aimring");
 
         // F7 HUD-hidden direct fire/cancel: UiHost.ArrangeHudHidden doesn't route clicks to AimClick while HUD is hidden
-        if (!f.UiVisible)
+        if (!f.UiVisible) HiddenClicks(f);
+        else
+        {
+            _f7AimLmb = false;
+            _f7AimRmb = false;
+        }
+    }
+
+    void HiddenClicks(ModFrame f)
+    {
         {
             bool lmb = f.Held(global::Meitou.Game.Host.Input.MouseButton.Left);
             bool rmb = f.Held(global::Meitou.Game.Host.Input.MouseButton.Right);
@@ -1749,17 +2233,12 @@ public sealed class AirFrame(ModContext context)
             {
                 CancelAim();
             }
-            else if (lmb && !_f7AimLmb)
+            else if (lmb && !_f7AimLmb && !(AimKeepsPanel && Dock?.Over(f) == true))
             {
-                ConfirmAimClick();
+                if (_aimMode == AimMode.Place) PlacePress(); else ConfirmAimClick();
             }
             _f7AimLmb = lmb;
             _f7AimRmb = rmb;
-        }
-        else
-        {
-            _f7AimLmb = false;
-            _f7AimRmb = false;
         }
     }
 
@@ -1772,7 +2251,7 @@ public sealed class AirFrame(ModContext context)
         catch { return null; }
     }
 
-    public const string AimRing = "pza_aim_ring.mesh", AimRingFar = "pza_aim_ring_far.mesh";
+    public const string AimRing = "pza_aim_ring.mesh", AimRingFar = "pza_aim_ring_far.mesh", PlaceRing = "pza_place_ring.mesh", PlaceArrow = "pza_place_arrow.mesh";
 
     /// <summary>The overlay while aiming (and live Helldivers-style Eye beacon countdown callout at top-center).</summary>
     public global::Meitou.Game.Ui.UiNode AimNode(global::Meitou.Game.Ui.UiFrameContext c, string action)
@@ -1783,13 +2262,38 @@ public sealed class AirFrame(ModContext context)
             return new global::Meitou.Game.Ui.UiNode(id) { Pickable = false };
 
         var root = _aimMode != AimMode.None
-            ? new global::Meitou.Game.Ui.UiNode(id) { Pickable = true, ShowWithHudHidden = true, Action = action, Pointer = global::Meitou.Game.Ui.UiPointerEvents.Buttons }
+            ? new global::Meitou.Game.Ui.UiNode(id) { Pickable = true, ShowWithHudHidden = true, Action = action, Pointer = global::Meitou.Game.Ui.UiPointerEvents.Buttons | global::Meitou.Game.Ui.UiPointerEvents.Release }
             : new global::Meitou.Game.Ui.UiNode(id) { Pickable = false, ShowWithHudHidden = true };
 
         if (_aimMode != AimMode.None)
         {
-            string help;
-            if (_aimMode == AimMode.Eye)
+            string help, more = "";
+            if (_aimMode == AimMode.Place)
+            {
+                bool turns = PlaceRule.Turns(_placeKind);
+                help = context.Tr(turns ? "{1}: click to place, hold and drag to turn it" : "{1}: click to place", context.Tr(FoundryDock.Title(_placeKind)));
+                more = _placeKind is PlaceKind.TrainLoop or PlaceKind.TunnelLoop ? context.Tr("Right-click: stop") : context.Tr("Shift+click: place more      Right-click: stop");
+            }
+            else if (_aimMode == AimMode.Missile)
+            {
+                bool close = false;
+                bool any = _last is { } lv && _aimPoint is { } mp && (ReadySilo(lv, mp, out close) != 0 || close);
+                help = _aimPoint is null ? context.Tr("Point at the ground to hit it")
+                    : _aimInRange ? context.Tr("Click to launch at this spot, {1} m off", (_aimRange / 10).ToString("0"))
+                    : any ? context.Tr("Too close: a missile flies at least {1} m", (Ballistic.MinRange / 10).ToString("0")) : context.Tr("No silo is ready");
+                more = context.Tr("Right-click: stop");
+            }
+            else if (_aimMode == AimMode.Drone)
+            {
+                help = context.Tr("Click where the drone should circle");
+                more = context.Tr("Right-click: stop");
+            }
+            else if (_aimMode == AimMode.Rail)
+            {
+                help = context.Tr("Click the ground to lay track, again near the start to close it");
+                more = context.Tr("Right-click: stop");
+            }
+            else if (_aimMode == AimMode.Eye)
             {
                 bool willThrow = !_aimThrower.IsNone && _aimRange <= OrbitalEye.MaxThrowRange;
                 help = _aimPoint is null
@@ -1813,13 +2317,9 @@ public sealed class AirFrame(ModContext context)
                     ? $"SMOKE ({cname}): Point at the ground to throw grenade (right-click to cancel)"
                     : $"SMOKE ({cname}): Click to THROW ({_aimRange / 10:0} m) — right-click to cancel";
             }
-            else if (_aimMode == AimMode.Rail)
-            {
-                help = "RAILLINES: Click ground to lay next track node (click near start node to close loop, right-click to cancel)";
-            }
             else if (_aimMode == AimMode.Behemoth)
             {
-                string act = _aimBehemothVerb switch { "walk" => "WALK HERE", "fire" => "PALM ROCKETS", "strike" => "MIRV STRIKE", "laser" => "LASER SWEEP", _ => _aimBehemothVerb.ToUpperInvariant() };
+                string act = _aimBehemothVerb switch { "walk" => "WALK HERE", "fire" => "PALM ROCKETS", "strike" => "MIRV STRIKE", "laser" => "LASER SWEEP", "palm" => "LIGHTNING PALM", "wp" => "WHITE PHOSPHORUS", _ => _aimBehemothVerb.ToUpperInvariant() };
                 help = _aimPoint is null
                     ? $"STOBE: Point at the ground for {act} (right-click to cancel)"
                     : $"STOBE: Click for {act}, {_aimRange / 10:0} m off (right-click to cancel)";
@@ -1830,8 +2330,9 @@ public sealed class AirFrame(ModContext context)
                     : _aimInRange ? context.Tr("Click to shell this spot, {1} m off (right-click to cancel)", (_aimRange / 10).ToString("0"))
                     : context.Tr("Out of range: {1} m off (right-click to cancel)", (_aimRange / 10).ToString("0"));
             }
+            if (more.Length > 0) FoundryCrt.Banner(root, c, id + ".help", help, more, !AirSettings.Now.PlainPanel, _aimMode == AimMode.Missile && !_aimInRange && _aimPoint is not null);
             var size = c.Measure(help);
-            root.Children.Add(new global::Meitou.Game.Ui.UiNode(id + ".help", global::Meitou.Game.Ui.UiNodeKind.Label)
+            if (more.Length == 0) root.Children.Add(new global::Meitou.Game.Ui.UiNode(id + ".help", global::Meitou.Game.Ui.UiNodeKind.Label)
             {
                 Text = help, Pickable = false,
                 TextColour = _aimMode == AimMode.Eye ? new Vector4(1f, 0.42f, 0.22f, 1f)
@@ -1895,15 +2396,19 @@ public sealed class AirFrame(ModContext context)
     /// <summary>The overlay's click: left on a ground point executes the gun / Eye / Stobe order, right cancels.</summary>
     public void AimClick(global::Meitou.Game.Ui.UiActionContext a)
     {
+        if (_aimMode == AimMode.Place && a.Kind == global::Meitou.Game.Ui.UiEventKind.Release) { PlaceDone(); return; }
         if (_aimMode == AimMode.None || a.Kind != global::Meitou.Game.Ui.UiEventKind.Press) return;
         if (a.Button == global::Meitou.Game.Host.Input.MouseButton.Right)
         {
             CancelAim();
             return;
         }
+        if (_overPanel) { Counters.Add("aim.click_on_panel"); return; }   // the panel's own blank parts: nothing goes down behind it
         if (a.Button != global::Meitou.Game.Host.Input.MouseButton.Left) Counters.Add("aim.click_other_button");
-        ConfirmAimClick();
+        if (_aimMode == AimMode.Place) PlacePress(); else ConfirmAimClick();
     }
+
+    bool _overPanel;
 
     void ConfirmAimClick()
     {
@@ -1915,7 +2420,19 @@ public sealed class AirFrame(ModContext context)
             Log.Line($"aim: click refused ({why}): point {(_aimPoint is { } q ? AirSystem.V(q) : "none")}, {_aimRange / 10:0} m");
             return;
         }
-        if (_aimMode == AimMode.Eye)
+        if (_aimMode == AimMode.Missile)
+        {
+            int silo = _last is { } lv ? ReadySilo(lv, p, out _) : 0;
+            int mid = silo == 0 ? 0 : _launchWarhead switch { 1 => MissileApi.LaunchGas(silo, p), 2 => MissileApi.LaunchMirv(silo, p), _ => MissileApi.Launch(silo, p) };
+            Counters.Add(mid > 0 ? "aim.launch" : "aim.launch_refused");
+            Log.Line($"aim: silo {silo}, warhead {_launchWarhead}, at {AirSystem.V(p)}: {(mid > 0 ? "missile " + mid : "refused")}");
+        }
+        else if (_aimMode == AimMode.Drone)
+        {
+            _aimSend(new DroneCommand(_aimDrone == 0 ? "launch" : "move", _aimDrone, p, _aimThrower) { Tick = _aimTick() + 1 });
+            Counters.Add(_aimDrone == 0 ? "aim.drone_launch" : "aim.drone_move");
+        }
+        else if (_aimMode == AimMode.Eye)
         {
             bool doThrow = !_aimThrower.IsNone && _aimRange <= OrbitalEye.MaxThrowRange;
             _aimSend(new EyeCommand(doThrow ? "throw" : "call", _aimEyeKind, new Vector3(p.X, float.NaN, p.Z), _aimThrower) { Tick = _aimTick() + 1 });
@@ -1948,6 +2465,7 @@ public sealed class AirFrame(ModContext context)
             _aimSend(new RailCommand("add_node", new Vector3(p.X, float.NaN, p.Z)) { Tick = _aimTick() + 1 });
             Counters.Add("aim.rail");
             Log.Line($"aim: laid rail node at {AirSystem.V(p)}");
+            return;   // 0.30.0: the next node; a right-click stops
         }
         else if (_aimMode == AimMode.Behemoth)
         {
@@ -1962,11 +2480,7 @@ public sealed class AirFrame(ModContext context)
             Counters.Add("aim.spot");
             Log.Line($"aim: gun {_aimGun} ordered onto {AirSystem.V(p)} ({_aimRange / 10:0} m)");
         }
-        _aimMode = AimMode.None;
-        _aimGun = 0;
-        _aimBehemothId = 0;
-        _aimBehemothVerb = "";
-        AirCombatApi.AimingNow = false;
+        EndAim();
     }
 
     // ------------------------------------------------------------------------------------------------ catapult (0.5)
@@ -2065,6 +2579,7 @@ public sealed class AirFrame(ModContext context)
         UiWorldObject? best = null;
         foreach (var m in view.Mounts)
         {
+            if (m.OnWall) continue;            // the game's own building: its own click, menu and panel
             if (!m.Hauler.IsNone) continue;   // a carried gun is not clicked: the click is the carrier's
             var centre = m.At + new Vector3(0, 15, 0);
             var oc = pick.Origin - centre;
@@ -2119,7 +2634,7 @@ public sealed class AirFrame(ModContext context)
                 [
                     (context.Tr("Gunner"), manned ? $"c:{m.Gunner.Slot}.{m.Gunner.Generation}" : context.Tr("none")),
                     (context.Tr("Target"), m.HasSpot ? context.Tr("shelling a spot {1} m off", (Vector3.Distance(m.Spot, m.At) / 10).ToString("0"))
-                        : m.Target.Length > 0 ? m.Target : m.Kind == GunKind.Flak ? context.Tr("no flyer in range") : context.Tr("no enemy in range")),
+                        : m.Target.Length > 0 ? m.Target : m.Kind == GunKind.Flak && !view.FlakGround ? context.Tr("no flyer in range") : context.Tr("no enemy in range")),
                     (context.Tr("Hit chance"), $"{m.Chance * 100:0}%"),
                     (context.Tr("Shots fired"), m.Fired.ToString()),
                 ],
@@ -2189,6 +2704,99 @@ public sealed class AirFrame(ModContext context)
     readonly HashSet<int> _smokeShown = [];
 
     /// <summary>0.17.42: billowing tactical/signal smoke grenade plumes (White, Red Signal, Green LZ) + glowing canister flare.</summary>
+    /// <summary>0.25.1 (the user's night picture: a dense rain of small white-hot streaks in a warm glow): each falling piece is a short
+    /// glowing streak along its flight (the shells' tracer pass, pale gold), the nearest to the camera first, in the slots the guns leave free.</summary>
+    void PhosphorStreaks(AirView view, float alpha)
+    {
+        if (view.Wp.Length == 0) return;
+        PhosphorGlow(view);
+        int free = BlastShader.TracerSlots - _tracers.Count;
+        if (free <= 0) return;
+        float dt = Math.Clamp(alpha, 0f, 1f) / 30f;
+        foreach (var w in view.Wp.Where(w => w.Kind != 2 && AirMath.Ok(w.Pos)).OrderBy(w => Vector3.DistanceSquared(_ear, w.Pos)).Take(free))
+        {
+            var p = w.Pos + w.Vel * dt;
+            float sp = w.Vel.Length();
+            var dir = sp > 1f ? w.Vel / sp : -Vector3.UnitY;
+            // 0.25.3 (user, with the streaks boxed in a night still: "can we fix this"): at 3 u wide and up to 40 long each streak drew as a
+            // cone of light over its piece. A third as wide, shorter and dimmer: a small bright dash, as in the user's reference picture
+            float len = Math.Clamp(sp * 0.07f, 9f, 24f);
+            _tracers.Add(new BlastShader.TracerNow(p - dir * len, p, w.Kind == 0 ? 1.1f : 0.9f, 2.4f, 0.95f, 0f, (float)_simNow * 6f + w.Id));
+        }
+    }
+
+    /// <summary>0.25.2 (user: "add the warm orange glow to the white phosphorus", after a night picture of it): the burning pieces and
+    /// patches light the ground and walls around them warm orange. Not one light each: they are gathered by 40 m squares, and the fullest
+    /// squares (at most GlowLights, and only in the glow slots Stobe's eyes and jets leave free) each get one flickering warm light
+    /// with next to no visible lamp, brighter and wider the more burns in it.</summary>
+    void PhosphorGlow(AirView view)
+    {
+        int free = Math.Min(GlowLights, BlastShader.CoreSlots - _behemothCores.Count);
+        if (free <= 0) return;
+        var cells = new Dictionary<(int, int), (Vector3 Sum, float Heat)>();
+        foreach (var w in view.Wp)
+        {
+            if (!AirMath.Ok(w.Pos)) continue;
+            float heat = w.Kind == 2 ? PhosphorRule.Burn(w.Age) : w.Kind == 1 ? 0.5f : 0f;   // falling pieces are high up: they light the ground only a little
+            if (!(heat > 0f)) continue;
+            var key = ((int)MathF.Floor(w.Pos.X / GlowCell), (int)MathF.Floor(w.Pos.Z / GlowCell));
+            var c = cells.GetValueOrDefault(key);
+            cells[key] = (c.Sum + (w.Pos + new Vector3(0f, w.Kind == 2 ? 25f : 0f, 0f)) * heat, c.Heat + heat);
+        }
+        float t = (float)(_now % 1000.0);
+        int n = 0;
+        foreach (var (key, c) in cells.OrderByDescending(c => c.Value.Heat).ThenBy(c => c.Key.Item1).ThenBy(c => c.Key.Item2).Take(free))
+        {
+            float flicker = 1f + 0.12f * MathF.Sin(t * 17f + n * 2.1f) + 0.07f * MathF.Sin(t * 41f + n);
+            // the first try (9 at its brightest, amber, 90 m) washed walls and ground flat yellow in the night test: a sixth of that, orange, tighter
+            _behemothCores.Add(new BlastShader.CoreNow(c.Sum / c.Heat, 1.5f, MathF.Min(1.5f, 0.35f + 0.06f * c.Heat) * flicker, MathF.Min(520f, 260f + 14f * c.Heat), 6f));
+            n++;
+        }
+        Counters.Add("draw.wp_glow", n);
+    }
+
+    /// <summary>The most warm lights one frame's white phosphorus gets, and the side of the squares it is gathered by (u).</summary>
+    const int GlowLights = 5;
+    const float GlowCell = 400f;
+
+    /// <summary>0.24.0: white phosphorus: each falling piece a bright head with a thick white smoke trail, each patch a small fire under
+    /// white smoke. The fire is flipbook sprites (the nearest to the camera first, in the slots the blasts leave free).</summary>
+    void PhosphorEffects(AirView view, float alpha, bool flips)
+    {
+        if (view.Wp.Length == 0) return;
+        var fire = new List<(float D, FlipSprite S)>();
+        float t = (float)_simNow, dt = Math.Clamp(alpha, 0f, 1f) / 30f;
+        foreach (var w in view.Wp)
+        {
+            if (!AirMath.Ok(w.Pos)) continue;
+            if (w.Kind == 2)
+            {
+                float burn = PhosphorRule.Burn(w.Age);
+                if (!(burn > 0f)) continue;
+                // 0.25.1 (user: "make the white smoke thinner"; 28 patches each with its own cloud greyed out the whole view in five seconds):
+                // one patch in six smokes, and with a small cloud (one in three still hid the lower half of the picture in the test game)
+                if (w.Id % 6 == 0) context.KeepEffect(GasEffect, EffectAnchor.Tracked($"air.wpp{w.Id}", w.Pos + new Vector3(0f, 30f, 0f)).Sized(0.25f + 0.2f * burn), 1.5f, new Vector3(1f, 0.95f, 0.87f));   // 0.25.2: lit a little warm by its fire
+                float flick = 0.75f + 0.25f * MathF.Sin(t * (7f + w.Id % 5) + w.Id);
+                float size = 30f + 5f * (w.Id % 4);   // 0.25.1: smaller and more of them
+                fire.Add((Vector3.DistanceSquared(_ear, w.Pos), new FlipSprite(w.Pos + new Vector3(0f, size * 0.34f, 0f), size, 0f, 0f, (t * 20f + 9f * w.Id) % Flipbook.FireFrames, 2.3f * burn * flick)));
+                continue;
+            }
+            var p = w.Pos + w.Vel * dt;
+            bool shell = w.Kind == 0;
+            context.KeepTrail(EffectAnchor.Tracked($"air.wp{w.Id}", p), new TrailStyle
+            {
+                Width = shell ? 8f : 14f, EndWidth = shell ? 20f : 60f, Seconds = shell ? 1.5f : 7f, Material = "kenshi_smoke1",
+                Colour = new Vector4(1f, 1f, 1f, 1f), EndColour = new Vector4(0.95f, 0.95f, 0.96f, 0f),
+            }, 1.0f);   // 0.25.1: kept a full second (0.25 s let the ribbon die between two drawn frames when the game ran slowly)
+            fire.Add((Vector3.DistanceSquared(_ear, p) * 0.25f, new FlipSprite(p, shell ? 20f : 22f, 0f, 0f, (t * 24f + 5f * w.Id) % Flipbook.FireFrames, 3.6f)));
+        }
+        if (!flips || fire.Count == 0) return;
+        int free = FlipbookShader.Slots - FlipbookShader.Now.Length;
+        if (free <= 0) return;
+        fire.Sort((a, b) => a.D.CompareTo(b.D));
+        FlipbookShader.Now = [.. FlipbookShader.Now, .. fire.Take(free).Select(f => f.S)];
+    }
+
     void SmokeEffects(AirView view)
     {
         var live = new HashSet<int>();
@@ -2432,7 +3040,7 @@ public sealed class AirFrame(ModContext context)
             yield return new UiMenuVerb(context.Tr("Plant an IED: on command"), () => ctx.Enqueue(new ChargeCommand("plant", 0, nan, Trigger.Command, 0, me.Id) { Tick = next }));
             yield return new UiMenuVerb(context.Tr("Lay a mine"), () => ctx.Enqueue(new ChargeCommand("plant", 0, nan, Trigger.Pressure, 0, me.Id, true) { Tick = next }));
             yield return new UiMenuVerb(context.Tr("Lay a minefield ahead (10 m, 4 rows)"), () => ctx.Enqueue(new ChargeCommand("minefield", 0, nan, Trigger.Pressure, 0, me.Id, true) { Tick = next }));
-            if (_last?.Charges.Any(c => c.Kind == Trigger.Command) == true)
+            if (FoundryApi.CommandCharges(out _, out _))   // 0.30.0: the same rule as the command's (never a worn vest)
                 yield return new UiMenuVerb(context.Tr("Detonate every IED on command"), () => ctx.Enqueue(new ChargeCommand("detonate") { Tick = next }));
             yield break;
         }
@@ -2470,6 +3078,9 @@ public sealed class AirFrame(ModContext context)
             if (_last?.Mounts.Any(g => g.Hauler == carrier) == true)
                 yield return new UiMenuVerb(context.Tr("Set the carried gun down here"),
                     () => ctx.Enqueue(new MountCommand("setdown", 0, new Vector3(ground.X, float.NaN, ground.Z), Gunner: carrier) { Tick = ctx.Tick + 1 }));
+            // 0.30.0: any row here makes Meitou wait for a menu, so a held right-click neither walks nor drives (Doc Valentine 2026-12-24): all of it
+            // is on the panel, and the rows come back only by the setting, never for someone who sits in a vehicle
+            if (!AirSettings.Now.GroundMenu || _last?.Riders.Contains(carrier) == true) yield break;
             float yaw = _snapshot?.Characters.FirstOrDefault(c => c.Id == ctx.Selected[0]) is { } stander ? PlayerSay.FaceYaw(stander.Position, ground) : 0f;
             var at = new Vector3(ground.X, float.NaN, ground.Z);
             // 0.17.0: a missile silo here, and a launch at this spot from the player's nearest ready silo
@@ -2539,6 +3150,8 @@ public sealed class AirFrame(ModContext context)
                 yield return new UiMenuVerb(context.Tr("Stobe: Palm Rockets here"), () => ctx.Enqueue(new BehemothCommand("fire", bhId, at) { Tick = ctx.Tick + 1 }));
                 yield return new UiMenuVerb(context.Tr("Stobe: MIRV Strike here"), () => ctx.Enqueue(new BehemothCommand("strike", bhId, at) { Tick = ctx.Tick + 1 }));
                 yield return new UiMenuVerb(context.Tr("Stobe: Laser Sweep here"), () => ctx.Enqueue(new BehemothCommand("laser", bhId, at) { Tick = ctx.Tick + 1 }));
+                yield return new UiMenuVerb(context.Tr("Stobe: Lightning Palm here"), () => ctx.Enqueue(new BehemothCommand("palm", bhId, at) { Tick = ctx.Tick + 1 }));
+                yield return new UiMenuVerb(context.Tr("Stobe: White Phosphorus here"), () => ctx.Enqueue(new BehemothCommand("wp", bhId, at) { Tick = ctx.Tick + 1 }));
             }
             foreach (var (label, kind) in new[] { ("Place a flak gun here", GunKind.Flak), ("Place a field gun here", GunKind.Field),
                          ("Place a howitzer here", GunKind.Howitzer), ("Place a catapult here", GunKind.Catapult), ("Place a trebuchet here", GunKind.Trebuchet), ("Place a rocket launcher here", GunKind.Rocket) })

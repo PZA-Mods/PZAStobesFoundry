@@ -93,6 +93,55 @@ sealed class BlastShow(ModContext context)
         return any || n > 0;
     }
 
+    /// <summary>0.20.0: Stobe's ground slam: a wall of the ground's dust runs out as far as the wave throws people, stones jump. No flash, no fire.</summary>
+    public bool Slam(Vector3 at, long seq, double now, float scale)
+    {
+        string dust = context.GroundEffect(at) ?? "Dustkick01";
+        float s = Math.Clamp(scale / BehemothRig.ScaleIronGiant, 0.3f, 4.5f), size = MathF.Min(MathF.Sqrt(s), 1.8f), reach = Behemoths.SlamRadius(scale) * Behemoths.SlamReach * 0.85f;
+        bool any = Play(dust, EffectAnchor.At(at).Lit().Sized(4f * size), 1.0f) | Play("DustKick_Wisps", EffectAnchor.At(at).Lit().Sized(3f * size), 1.8f)
+                 | Play("kenshi_sparks", EffectAnchor.At(at).Sized(1.3f), 0.4f);
+        (double T, float R, float Size)[] rings = [(0.03, 0.14f, 3.6f), (0.12, 0.32f, 3.4f), (0.26, 0.54f, 3.0f), (0.45, 0.77f, 2.5f), (0.7, 1f, 1.9f)];
+        for (int w = 0; w < rings.Length; w++)
+        {
+            var (t, r, big) = rings[w];
+            for (int i = 0; i < 12; i++)
+            {
+                double a = (i + 0.5 * (w % 2)) / 12 * Math.Tau;
+                var p = at + new Vector3((float)Math.Cos(a), 0f, (float)Math.Sin(a)) * (reach * r);
+                Later(now + t, () => Play(dust, EffectAnchor.At(p).Lit().Sized(big * size), 0.9f));
+            }
+        }
+        var rng = new Random(unchecked((int)(seq * 2654435761L)));
+        for (int i = 0; i < 9; i++)
+        {
+            double yaw = rng.NextDouble() * Math.Tau;
+            float run = (45f + 80f * (float)rng.NextDouble()) * size, up = (60f + 60f * (float)rng.NextDouble()) * size;
+            Add(new Chunk { Name = $"air.s{seq}.{i}", P = at + new Vector3(0, 4f, 0), V = new((float)Math.Cos(yaw) * run, up, (float)Math.Sin(yaw) * run), Born = now, Floor = at.Y - 6f, Size = 0.7f * size });
+        }
+        Counters.Add("show.slam");
+        return any;
+    }
+
+    /// <summary>0.22.0: Stobe sets a foot down: the ground's dust is pushed out from under it, in two rings, by his size.</summary>
+    public bool Step(Vector3 at, double now, float scale)
+    {
+        string dust = context.GroundEffect(at) ?? "Dustkick01";
+        float s = Math.Clamp(scale / BehemothRig.ScaleIronGiant, 0.3f, 4.5f), size = MathF.Min(MathF.Pow(s, 0.8f), 3.4f);   // a 106 m Stobe's puffs are 3.4 times the 23 m one's
+        bool any = Play("DustKick_Wisps", EffectAnchor.At(at).Lit().Sized(2.6f * size), 1.2f);
+        (double T, float R, float Size, int N)[] rings = [(0.0, 75f, 2.6f, 6), (0.18, 135f, 2.0f, 8)];
+        for (int w = 0; w < rings.Length; w++)
+            for (int i = 0; i < rings[w].N; i++)
+            {
+                double a = (i + 0.5 * w) / rings[w].N * Math.Tau;
+                var p = at + new Vector3((float)Math.Cos(a), 0f, (float)Math.Sin(a)) * (rings[w].R * scale + 6f);
+                float big = rings[w].Size * size;
+                if (rings[w].T <= 0) any |= Play(dust, EffectAnchor.At(p).Lit().Sized(big), 0.8f);
+                else Later(now + rings[w].T, () => Play(dust, EffectAnchor.At(p).Lit().Sized(big), 0.8f));
+            }
+        Counters.Add("show.step");
+        return any;
+    }
+
     /// <summary>
     /// 0.10.0: a building falling into ruin at <paramref name="at"/>: a dome of its dust (big enough to hide the swap to the ruin's mesh), a ring
     /// of dust rolling out low, a second puff as the walls settle, and a few clods.
@@ -182,6 +231,17 @@ sealed class BlastShow(ModContext context)
         Width = 5f * s, EndWidth = 16f * s, Seconds = 1.2f, Material = "kenshi_smoke1",
         Colour = new Vector4(0.52f, 0.43f, 0.33f, 0.85f), EndColour = new Vector4(0.62f, 0.54f, 0.43f, 0f),
     };
+
+    /// <summary>0.23.0: the stump of Stobe's broken left arm trails dark smoke as it moves (called each frame while a piece is gone).</summary>
+    public void Stump(int id, Vector3 at, float scale)
+    {
+        float k = Math.Clamp(scale / BehemothRig.ScaleIronGiant, 0.5f, 5f);
+        context.KeepTrail(EffectAnchor.Tracked($"air.stump{id}", at), new TrailStyle
+        {
+            Width = 7f * k, EndWidth = 30f * k, Seconds = 2.2f, Material = "kenshi_smoke1",
+            Colour = new Vector4(0.07f, 0.07f, 0.07f, 0.8f), EndColour = new Vector4(0.22f, 0.21f, 0.2f, 0f),
+        }, 0.25f);
+    }
 
     bool Play(string name, EffectAnchor anchor, float seconds, Vector3? tint = null)
     {

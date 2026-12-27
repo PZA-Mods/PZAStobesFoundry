@@ -42,6 +42,23 @@ sealed class BehemothEyes
             if (behemothId == 0 || id == behemothId) st.VoiceFlare = 1.0f;
     }
 
+    /// <summary>0.28.0: how much of his light is on (eyes and core): it stutters out as he powers down or dies, and stutters back as he wakes.</summary>
+    public static float Power(in BehemothView b, double now)
+    {
+        float t = (float)(now % 1000.0), stutter = MathF.Sin(t * 31f + b.Id) + MathF.Sin(t * 53f) * 0.7f > 0f ? 1f : 0.15f;
+        float u = b.ActionU;
+        float Gone(float from, float to) => Math.Clamp((u - from) / (to - from), 0f, 1f);
+        return b.ActionKind switch
+        {
+            Behemoths.PowerOff => 0f,
+            Behemoths.PowerDown => b.ActionU < 0.18f ? stutter : (1f - Gone(0.18f, 0.72f)) * (0.55f + 0.25f * stutter),
+            Behemoths.WakeUp => b.ActionU < 0.10f ? 0f : b.ActionU < 0.30f ? stutter * (0.3f + 0.7f * Gone(0.10f, 0.30f)) : 1f,
+            Behemoths.Crash => 0.4f + 0.6f * stutter,
+            Behemoths.Fall => b.ActionU < 0.66f ? 1f : (1f - 0.8f * Gone(0.66f, 0.95f)) * (0.4f + 0.6f * stutter),
+            _ => 1f,
+        };
+    }
+
     public Output Step(BehemothView b, Vector3 headPos, Quaternion headRot, Vector3 lookPoint, double now)
     {
         float dt = double.IsNaN(_lastNow) ? 0.016f : (float)Math.Clamp(now - _lastNow, 0.001, 0.1);

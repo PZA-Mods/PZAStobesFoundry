@@ -26,6 +26,11 @@ public static class MountAim
         return (MathF.Atan2(d.X, d.Z), MathF.Asin(Math.Clamp(d.Y, -1f, 1f)));
     }
 
+    /// <summary>The angle equal to <paramref name="to"/> a whole number of turns away that is nearest to <paramref name="from"/>: a picture that slides from one
+    /// to the next takes the short way round. A number that is none leaves <paramref name="from"/>.</summary>
+    public static float Unwrap(float from, float to) =>
+        float.IsFinite(to) && float.IsFinite(from) ? from + MathF.IEEERemainder(to - from, 2 * MathF.PI) : float.IsFinite(from) ? from : 0f;
+
     /// <summary>Angles kept inside the gun's arc: yaw wrapped into [-pi, pi], pitch clamped; non-finite input gives null (the caller keeps its aim).</summary>
     public static (float Yaw, float Pitch)? Clamp(float yaw, float pitch)
     {

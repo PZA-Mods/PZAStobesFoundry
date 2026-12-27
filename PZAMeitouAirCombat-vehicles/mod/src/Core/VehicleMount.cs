@@ -1,6 +1,6 @@
 // Stobe's Foundry by PZA: a gun riding a vehicle (0.17.18). Author: PZA. Licence: GPLv3 or later.
 // User 2026-12-13 (through PZA's Motor Pool session, "Both stages"): "one of our guns on the back of a truck". Motor Pool declares the hard point
-// and calls AirCombatApi.AttachMount after every load and on spawn; Foundry owns the gun. The rules here are pure (the fuzz checks them):
+// and calls FoundryApi.AttachMount after every load and on spawn; Foundry owns the gun. The rules here are pure (the fuzz checks them):
 //   V1 the pose: the gun stands at the vehicle's position plus its local offset turned by the vehicle, facing the vehicle's yaw plus its own;
 //   V2 the speed gate: a howitzer or a catapult fires only from a vehicle that is nearly stopped (StopSpeed); flak, the field gun and the
 //      rocket rack fire on the move;

@@ -61,7 +61,7 @@ public sealed class GasClouds
         note($"gas: {what} left a poison cloud at {AirSystem.V(at)} ({GasRule.Life / 60:0.#} minutes)");
     }
 
-    public void Step(World world)
+    public void Step(World world, Action<int>? hurt = null)
     {
         if (_clouds.Count == 0) return;
         _clouds.RemoveAll(c => (world.Tick - c.Born) * world.TickSeconds >= GasRule.Life);
@@ -89,6 +89,7 @@ public sealed class GasClouds
                 cold.WeatherNoticeProtection = protection;
                 if ((world.Tick / Every + s * 7) % ShoutSteps == 0)
                     world.Defer(new DialogueEvent(table.IdOf(s), CharacterId.None, GasDialogueEvent, null) { Tick = world.Tick + 1 });
+                hurt?.Invoke(s);   // 0.30.0: the kill count
                 Counters.Add("gas.hurt");
             }
             else Counters.Add("gas.touched");
@@ -136,7 +137,7 @@ public sealed class AftermathFires
         Counters.Add("aftermath.fire_site");
     }
 
-    public void Step(World world)
+    public void Step(World world, Action<int>? hurt = null)
     {
         if (_sites.Count == 0) return;
         _sites.RemoveAll(s => (world.Tick - s.Born) * world.TickSeconds >= Aftermath.FireLife);
@@ -162,6 +163,7 @@ public sealed class AftermathFires
                 cold.WeatherNoticeProtection = protection;
                 if ((world.Tick / Every + i * 7) % ShoutSteps == 0)
                     world.Defer(new DialogueEvent(table.IdOf(i), CharacterId.None, BurnDialogueEvent, null) { Tick = world.Tick + 1 });
+                hurt?.Invoke(i);
                 Counters.Add("aftermath.fire_hurt");
             }
             else Counters.Add("aftermath.fire_touched");

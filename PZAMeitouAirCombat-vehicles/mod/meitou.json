@@ -2,7 +2,7 @@
   // Stobe's Foundry by PZA (was PZA's Air Combat; author PZA, GPLv3 or later): flak, artillery, catapults, rockets, IEDs, car bombs and buildings
   // that fall. Folder and load-order name PZAStobesFoundry; the id stays pza.aircombat (saves, settings and other mods' links keep it). Schema: MeitouClient docs/modding.md "Discovery", docs/modding-dependencies.md "Manifest".
   "id": "pza.aircombat",
-  "version": "0.17.42",
+  "version": "0.30.1",
   "apiVersion": 10,
   "assemblies": ["PZAAirCombat.Meitou.dll"],
   "entry": "PZA.AirCombat.Meitou.AirCombatMod",

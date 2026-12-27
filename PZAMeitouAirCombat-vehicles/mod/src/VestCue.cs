@@ -3,7 +3,7 @@
 // then finally blow up my tactical vest on the next press"). Each verb sends what the hand route sends, so it behaves the same:
 //   plant remote | pressure | timer [s] | mine   the right-click rows on your own selected character ("Plant an IED: on command", ...)
 //   detonate last | all                           the "Detonate" row on one IED / "Detonate every IED on command"
-//   vest                                          guns window > IED VEST > Detonate (AirCombatApi.VestDetonate: the same ask, kill cam and all)
+//   vest                                          guns window > IED VEST > Detonate (FoundryApi.VestDetonate: the same ask, kill cam and all)
 // The steered character is the first selected one (WASD & Controller Support steers it).
 using System.Globalization;
 using System.Numerics;
@@ -30,7 +30,7 @@ static class VestCue
             case "vest":
                 if (!view.Charges.Any(c => c.Vest && c.Wearer == steered))
                     return (null, $"refused: c:{steered.Slot}.{steered.Generation} wears no armed IED vest");
-                return (null, AirCombatApi.VestDetonate(steered) ? $"vest of c:{steered.Slot}.{steered.Generation} set off" : "refused: too many asks");
+                return (null, FoundryApi.VestDetonate(steered) ? $"vest of c:{steered.Slot}.{steered.Generation} set off" : "refused: too many asks");
             case "detonate" when a.Length > 1 && a[1] == "all":
                 return (new ChargeCommand("detonate") { Tick = next }, "every IED on command set off");
             case "detonate":

@@ -13,20 +13,20 @@ public sealed class AirCombatMod : IMod, IModDataPhase
 {
     public void EditData(ModDataContext context)
     {
-        Log.Sink = context.Log;   // 0.17.42: this runs before Initialize; without a sink here a failure was never logged
+        Log.Sink = LogWriter.To(context.Log);   // 0.17.42: this runs before Initialize; without a sink here a failure was never logged
         StobeWalker.TryEditData(context);
     }
 
     public void Initialize(ModContext context)
     {
-        Log.Sink = context.Log;
+        Log.Sink = LogWriter.To(context.Log);
         string version = typeof(AirCombatMod).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "?";
         int plus = version.IndexOf('+');
         if (plus >= 0) version = version[..plus];
-        Log.Line($"{version} for Meitou, by PZA: missiles (PN, seeker cone, proximity fuse), flak (led, timed + proximity fuse), catapult stones"
+        Log.Line($"{version} for Meitou, by PZA: missiles (PN, seeker cone, proximity fuses), flak (led, timed + proximity fuse), catapult stones"
                  + "; console: " + AirConsole.Usage);
         Translations.Register(context);
-        context.AddSettings(AirSettings.Now);   // 0.5.1: the shell camera's switches (saved values are applied before this returns)
+        AirSettings.Group = context.AddSettings(AirSettings.Now);   // 0.5.1: the shell camera's switches (saved values are applied before this returns)
         TerrainExcavation.ReadSamples = context.Terrain.ReadSamples;
         context.AddJobType(Mounts.JobType, "Man a gun");
         context.AddSystem("air", b => new AirSystem(b.Data, b.Find<global::Meitou.Simulation.Population.PopulationSystem>()), SystemAnchor.End);
@@ -54,14 +54,14 @@ public sealed class AirCombatMod : IMod, IModDataPhase
                         ["recall"] => DroneApi.Recall(),
                         _ => DroneApi.Status() + "\nair drone launch [x z] | feed | close | fire [laser|lock|steer] | mode laser|lock|steer | recall",
                     };
-                // "air aim <mount> <yaw deg> <pitch deg>": a player's hold through AirCombatApi.Aim (as WASD's Gun view does; held HoldTicks)
+                // "air aim <mount> <yaw deg> <pitch deg>": a player's hold through FoundryApi.Aim (as WASD's Gun view does; held HoldTicks)
                 if (ctx.Arguments is ["aim", var am, var ay, var ap] && int.TryParse(am, out int mount)
                     && float.TryParse(ay, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float yawDeg)
                     && float.TryParse(ap, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float pitchDeg))
-                    return AirCombatApi.Aim(mount, yawDeg * MathF.PI / 180, pitchDeg * MathF.PI / 180) ? "held" : "no such manned mount";
-                // 0.12.3: "air fire <mount>": a player's shot through AirCombatApi.Fire (as WASD's Gun view asks it), for the headless takes
+                    return FoundryApi.Aim(mount, yawDeg * MathF.PI / 180, pitchDeg * MathF.PI / 180) ? "held" : "no such manned mount";
+                // 0.12.3: "air fire <mount>": a player's shot through FoundryApi.Fire (as WASD's Gun view asks it), for the headless takes
                 if (ctx.Arguments is ["fire", var fm] && int.TryParse(fm, out int fmount))
-                    return AirCombatApi.Fire(fmount) ? "asked" : "refused (reloading, no gunner or no such mount)";
+                    return FoundryApi.Fire(fmount) ? "asked" : "refused (reloading, no gunner or no such mount)";
                 var args = AirConsole.InPlay(ctx.Arguments, ctx.Target, ctx.Snapshot, ctx.Selected, out string? note);
                 if (args is null) return note ?? AirConsole.Usage;
                 var (command, answer) = AirConsole.Parse(args, ctx.Tick, ctx.Snapshot?.Extra<AirView>());
@@ -124,6 +124,7 @@ public sealed class AirCombatMod : IMod, IModDataPhase
         {
             Log.Line("vfx: using Meitou 0.33.0 public hooks (AtFullResolution, AddTracer, AddTerrainDecal, AddBuildingEventFeed)");
             Log.Line(CamExit.Patch(context.Harmony));
+            Log.Line(WallTurret.Patch(context.Harmony));
             Log.Line(CarbineAimPose.Apply(context));
             Log.Line(Carbines.ApplyNoMelee(context.Harmony));
             RailTunnelView.Install(context);
@@ -144,7 +145,6 @@ sealed class AirUi(AirFrame frame) : global::Meitou.Game.Ui.IUiExtension
     public void Register(global::Meitou.Game.Ui.UiRegistration registration)
     {
         registration.AddMenuVerbs(frame.Verbs);
-        Dock?.Register(registration);
         // Shift + B opens the guns window (never Ctrl / Alt, never a Direct Control key; the game gives no key while a text box has them)
         registration.AddKeyInput(k =>
         {
@@ -185,5 +185,6 @@ sealed class AirUi(AirFrame frame) : global::Meitou.Game.Ui.IUiExtension
         string click = registration.RegisterAction("aim", frame.AimClick);
         string control = registration.RegisterControl("aim", c => frame.AimNode(c, click));
         registration.Contribute(global::Meitou.Game.Ui.UiSlots.Overlay, c => c.CreateControl(control));
+        Dock?.Register(registration);   // 0.30.0: after the aim's overlay, so the panel lies on top of it and keeps its clicks while something is placed
     }
 }

@@ -15,7 +15,7 @@ public static class BehemothMath
     public const float GravityY = -98.1f;
     public const float IkMargin = 1e-3f;
     public const float MinScale = 0.10f, MaxScale = 1.25f;
-    public const float BaseWalkSpeed = 75f;      // u/s (~7.5 m/s) at Iron Giant scale (0.22x)
+    public const float BaseWalkSpeed = 50f;      // u/s (~5 m/s; 0.22.0: was 75, he looked light) at Iron Giant scale (0.22x)
     public const float BaseTurnRate = 0.35f;     // rad/s (~20 deg/s) at Iron Giant scale
     public const float BaseAccel = 20f;          // u/s^2
     public const float MaxDebrisSpeed = 450f;    // u/s (~45 m/s) cap for flying limbs

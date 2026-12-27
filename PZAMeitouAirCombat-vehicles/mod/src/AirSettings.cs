@@ -10,6 +10,27 @@ public sealed class AirSettings
     /// <summary>The live values (AirCombatMod hands this object to context.AddSettings).</summary>
     public static AirSettings Now = new();
 
+    /// <summary>0.26.0: Meitou's own handle on these settings (what AddSettings gave back): a switch flipped on the Foundry window goes through it, so
+    /// Meitou keeps it and the Mods page shows it.</summary>
+    internal static global::Meitou.Modding.ModSettingsGroup? Group;
+
+    /// <summary>Flips one of the on/off settings by its property name; false when there is none.</summary>
+    internal static bool Flip(string key)
+    {
+        if (typeof(AirSettings).GetProperty(key) is not { } p || p.PropertyType != typeof(bool)) return false;
+        bool to = !(bool)p.GetValue(Now)!;
+        if (Group?.Settings.FirstOrDefault(s => s.Key == key) is { } s) s.Set(to);
+        else p.SetValue(Now, to);
+        return true;
+    }
+
+    // 0.30.0 (Doc Valentine 2026-12-24: hold right-click to drive did nothing): any row for bare ground makes Meitou wait for a menu there
+    [Setting("Foundry rows in the ground menu", Hint = "On: a right-click on bare ground also offers to place guns, launch missiles and call strikes, as before 0.30. Holding right-click to walk or drive then opens that menu instead. Off (the default): all of it is on the Foundry panel (Shift + B).")]
+    public bool GroundMenu { get; set; }
+
+    [Setting("Plain Foundry panel", Hint = "The Foundry panel (Shift + B) as plain dark buttons instead of a NarkOS screen.")]
+    public bool PlainPanel { get; set; }
+
     [Setting("Shockwaves and flashes", Hint = "Blasts bend the air in a spreading ring and light what is around them.")]
     public bool Shockwaves { get; set; } = true;
 
@@ -88,6 +109,9 @@ public sealed class AirSettings
     [Setting("Drone feed: invert up and down", Hint = "Moving the mouse up turns the drone's camera down (as a flight stick).")]
     public bool DroneInvert { get; set; }
 
+    [Setting("Flak guns shoot at ground targets", Hint = "On: with nothing in the air, a flak gun fires at enemies on the ground (people, crewed vehicles, Behemoths), and holds its fire while a friend or a bystander stands inside the burst. Off: flak shoots only at what flies.")]
+    public bool FlakGround { get; set; } = true;
+
     [Setting("Blasts bring down buildings", Hint = "Catapult stones, shells, rockets, IEDs and car bombs wear down the buildings you and the nests built; one worn to nothing creaks for a moment, then falls into ruin in a cloud of dust (your builders can rebuild it). Town buildings are not touched.")]
     public bool BuildingDamage { get; set; } = true;
 
@@ -97,7 +121,41 @@ public sealed class AirSettings
     [Setting("Classic-size IEDs and mines", Hint = "Off (the default): IEDs and mines are far bigger: a 15 m blast that wrecks a car, throws its riders and sets it burning. On: the old, small size.")]
     public bool ClassicCharges { get; set; }
 
-    [Setting("Screen jolt", Hint = "A short shake of the picture when a blast is close to the camera.")]
+    // 0.26.0: Stobe's canon look: one switch for the set, one for each part of it (also on the Foundry window's LOOK page)
+    [Setting("Stobe Mk II", Hint = "Stobe as the Machinists of World's End put him back together. Bolts new parts onto Stobe: shoulder plates, thigh and shin plating, an exposed core, a howitzer, a field gun, new thrusters and a rust-tan skin. Each has its own switch below. Off: he looks as he did before. Looks only.")]
+    public bool StobeCanon { get; set; } = true;
+
+    [Setting("Stobe Mk II: shoulder plates", Hint = "Flat plates over his shoulders and three overlapping ones down each upper arm.", VisibleWhen = nameof(StobeCanon))]
+    public bool LookShoulders { get; set; } = true;
+
+    [Setting("Stobe Mk II: blast tarp", Hint = "A torn canvas over his left shoulder that swings, blows in the wind and is thrown by blasts. It needs PZA's LEAF (a version that hangs tarps); without it he wears the left shoulder plate.", VisibleWhen = nameof(StobeCanon))]
+    public bool LookTarp { get; set; } = true;
+
+    [Setting("Stobe Mk II: thigh plating", Hint = "Riveted plates with red and teal patches round his thighs, with a grab rail.", VisibleWhen = nameof(StobeCanon))]
+    public bool LookThighs { get; set; } = true;
+
+    [Setting("Stobe Mk II: shin plating", Hint = "Teal scrap plates round his shins.", VisibleWhen = nameof(StobeCanon))]
+    public bool LookShins { get; set; } = true;
+
+    [Setting("Stobe Mk II: exposed core", Hint = "His glowing core in an open ringed housing under his chest grilles. Off: the core glows from inside his chest, as before.", VisibleWhen = nameof(StobeCanon))]
+    public bool LookCore { get; set; } = true;
+
+    [Setting("Stobe Mk II: howitzer (right arm)", Hint = "A short howitzer on his right forearm in place of the older cannon. It fires the same flak burst.", VisibleWhen = nameof(StobeCanon))]
+    public bool LookHowitzer { get; set; } = true;
+
+    [Setting("Stobe Mk II: field gun (left arm)", Hint = "A slim field gun on his left forearm in place of the older cannon. It fires the same shell.", VisibleWhen = nameof(StobeCanon))]
+    public bool LookFieldGun { get; set; } = true;
+
+    [Setting("Stobe Mk II: new thrusters", Hint = "Cased rocket engines with hoses in place of the older back boosters. Needs \"Stobe: back jet boosters\".", VisibleWhen = nameof(StobeCanon))]
+    public bool LookThrusters { get; set; } = true;
+
+    [Setting("Stobe Mk II: rust-tan skin", Hint = "His own metal in the warm rust and tan of the new parts instead of pale grey-blue.", VisibleWhen = nameof(StobeCanon))]
+    public bool LookSkin { get; set; } = true;
+
+    [Setting("Stobe: back jet boosters", Hint = "The canon look: a rocket engine on each side of Stobe's back. They fire, with his foot jets, when he flies, leaps into the Ground Slam or dashes with the Lightning Palm. Looks only.")]
+    public bool StobeBoosters { get; set; } = true;
+
+    [Setting("Screen jolt", Hint = "A short shake of the picture when a blast, or one of Stobe's feet, comes down close to the camera.")]
     public bool Jolt { get; set; } = true;
 
     [Setting("Follow your shots", Hint = "Needs PZA's Director's Kit. The camera rides behind a shot you fired yourself (a gun you aim, a spot you chose to shell): rockets, catapult stones, field gun and howitzer shells. It lingers on the burst, then comes back to your camera. Esc, a right click, a walking key or a controller stick hands it back at once. One at a time, with a pause between.")]

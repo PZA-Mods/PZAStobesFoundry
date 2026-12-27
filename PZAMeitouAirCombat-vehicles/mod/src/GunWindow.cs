@@ -113,7 +113,7 @@ public sealed class GunWindow(AirFrame frame)
         for (int i = 0; i < Rows; i++)
         {
             bool has = i < guns.Length;
-            b.Text["lbG" + i] = has ? Describe(guns[i]) : (i == 0 && guns.Length == 0 ? T("No guns yet: right-click the ground with a character selected and place one.") : "");
+            b.Text["lbG" + i] = has ? Describe(guns[i]) : (i == 0 && guns.Length == 0 ? T("No guns yet: open the Foundry panel (Shift + B), pick one on BUILD and click the ground.") : "");
             b.Text["Man_" + i] = has ? T("Man (job)") : "";
             b.Text["Haul_" + i] = has ? T(guns[i].Hauler.IsNone ? "Pick up" : "Set down") : "";
             b.Text["Spot_" + i] = has && guns[i].Kind != GunKind.Flak ? T("Choose spot") : "";
@@ -144,7 +144,7 @@ public sealed class GunWindow(AirFrame frame)
         }
         b.Text["EyeClear_0"] = "Clear Active Strikes";
         names.Add("EyeClear_0");
-        b.Text["lbEyeHint"] = "Within 75 m of your selected character: they THROW a glowing Stratagem Beacon that projects a sky-beam lock-on column. Farther than 75 m (or no character selected): direct orbital lock-on. You can also right-click any ground spot.";
+        b.Text["lbEyeHint"] = "Within 75 m of your selected character: they THROW a glowing Stratagem Beacon that projects a sky-beam lock-on column. Farther than 75 m (or no character selected): direct orbital lock-on.";
 
         // Live Stobe / Behemoth Control tab (no cue script required!)
         var bhs = view?.Behemoths ?? [];
@@ -175,7 +175,7 @@ public sealed class GunWindow(AirFrame frame)
         b.Text["BhWow_0"]        = "Roar / Wow";
         bool bhDetPrimed = _bhDetPrimed > 0 && Environment.TickCount64 - _bhDetPrimed < 3000;
         b.Text["BhDetonate_0"]   = bhDetPrimed ? "PRESS AGAIN TO DETONATE" : "Self-Destruct";
-        b.Text["lbStobeHint"]    = "Full live control (no cue script needed). Mount Pilot lets you steer with WASD. Walk, Rockets, MIRV, and Laser Sweep let you click any ground target — or right-click the ground directly!";
+        b.Text["lbStobeHint"]    = "Full live control (no cue script needed). Mount Pilot lets you steer with WASD. Walk, Rockets, MIRV, and Laser Sweep let you click any ground target.";
         names.AddRange(["BhSpawnIron_0", "BhSpawnTitan_0", "BhSpawnCanon_0"]);
         if (hasBh)
             names.AddRange(["BhClear_0", "BhWalk_0", "BhFollow_0", "BhMount_0", "BhStop_0", "BhFlyLow_0", "BhFlyHigh_0", "BhLand_0", "BhKneel_0", "BhStomp_0", "BhSweep_0", "BhRockets_0", "BhMirv_0", "BhLaser_0", "BhWow_0", "BhDetonate_0"]);
@@ -191,7 +191,7 @@ public sealed class GunWindow(AirFrame frame)
         b.Text["lbVestHint"] = T("Detonates the vest of the first selected character (or your only vest wearer). Press twice within 3 seconds. The blast is an IED's, centred on the wearer, and it is a crime like any other attack.");
         if (vests.Length > 0) names.Add("Boom_0");
         PzaWindow.Enable(b, [.. names]);
-        Window.Paragraphs(b, "lstHelp", string.Join("\n\n", new[] { Translations.Help1, Translations.Help2, Translations.Help3, Translations.Help4, Translations.Help6, Translations.Help7, Translations.Help8, Translations.Help9, Translations.Help10, Translations.Help11, Translations.Help15, Translations.Help12, Translations.Help14, Translations.Help16, Translations.Help17, Translations.Help13, Translations.Help5 }.Select(T)));
+        Window.Paragraphs(b, "lstHelp", string.Join("\n\n", new[] { Translations.Help1, Translations.Help2, Translations.Help3, Translations.Help4, Translations.Help6, Translations.Help7, Translations.Help8, Translations.Help9, Translations.Help10, Translations.Help11, Translations.Help15, Translations.Help12, Translations.Help14, Translations.Help16, Translations.Help17, Translations.Help18, Translations.Help13, Translations.Help5 }.Select(T)));
     }
 
     long _vestPrimed, _bhDetPrimed;
@@ -208,7 +208,7 @@ public sealed class GunWindow(AirFrame frame)
             foreach (var s in f.Selected) if (vests.Any(v => v.Wearer == s)) { who = s; break; }
             if (who.IsNone && vests.Length == 1) who = vests[0].Wearer;
             if (who.IsNone) { f.Notify(T("Select the character whose vest should go off."), true); Counters.Add("window.vest_noselect"); return; }
-            AirCombatApi.VestDetonate(who);
+            FoundryApi.VestDetonate(who);
             Counters.Add("window.vest_boom");
         });
     }

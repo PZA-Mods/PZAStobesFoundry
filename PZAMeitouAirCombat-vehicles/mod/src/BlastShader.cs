@@ -15,13 +15,14 @@ namespace PZA.AirCombat.Meitou;
 
 public static class BlastShader
 {
-    /// <summary>A pulsing nuclear reactor core (Mode 0) or living robotic optical eye lens (Mode 1=warm amber, 2=electric cyan, 3=battle crimson),
+    /// <summary>A pulsing nuclear reactor core (Mode 0) or living robotic optical eye lens (Mode 1=warm amber, 2=electric cyan, 3=battle crimson; 6 = a warm orange light with no lamp drawn: white phosphorus),
     /// rendered in linear HDR with depth testing. Eye optic styling inspired by TimeLight Living Eyes (pizzy00).</summary>
     public readonly record struct CoreNow(Vector3 At, float Radius, float Intensity, float Reach, float Mode = 0f);
 
     /// <summary>A volumetric HDR laser beam (Stobe's chest/eye lasers, The Eye orbital Venge beam, stratagem sky-columns, tracers),
     /// rendered in linear HDR with depth occlusion.
-    /// Tint: 0 = cyan-blue nuclear beam, 1 = crimson-amber eye beam, 2 = The Eye solar-gold orbital beam, 3 = Stratagem beacon sky-column.</summary>
+    /// Tint: 0 = cyan-blue nuclear beam, 1 = crimson-amber eye beam, 2 = The Eye solar-gold orbital beam, 3 = Stratagem beacon sky-column,
+    /// 4 = the glowing edge of Stobe's cleaver, 5 = an electric arc on it (StobeBlade).</summary>
     public readonly record struct BeamNow(Vector3 Start, Vector3 End, float Radius, float Intensity, float Phase, float Tint);
 
     /// <summary>A supersonic missile's 3D Mach shock-cone refraction + Prandtl-Glauert condensation shroud (air-cutting parallax effect).</summary>
@@ -29,11 +30,12 @@ public static class BlastShader
 
     /// <summary>A smooth, tapered 3D volumetric HDR tracer streak (flak, artillery shells, carbine bullets, palm/homing/ballistic rocket plumes).
     /// Hue: 0 = blazing rocket flame, 0.35 = warm brass-gold artillery, 0.65 = crisp AA flak gold, 0.95 = pale-gold carbine bullet.
-    /// Style: 0 = sleek ballistic teardrop tracer, 1 = blazing rocket exhaust plume with nozzle flare and Mach shimmer.</summary>
+    /// Style: 0 = sleek ballistic teardrop tracer, 1 = blazing rocket exhaust plume with nozzle flare and Mach shimmer,
+    /// 2 = the same, fuller and orange to its core (Stobe's back boosters; style 1 at that size burned out to white).</summary>
     public readonly record struct TracerNow(Vector3 Tail, Vector3 Head, float Radius, float Intensity, float Hue, float Style, float Phase = 0f);
 
     public const int CoreSlots = 12;
-    public const int BeamSlots = 12;
+    public const int BeamSlots = 16;
     public const int WakeSlots = 4;
     public const int TracerSlots = 24;
 
@@ -121,7 +123,7 @@ public static class BlastShader
                 float maxR = max(r * 2.2, reach);
                 if (past > maxR) return;   // fast bounding-sphere reject (>96% of screen pixels skip all exp/length ALU!)
                 float intensity = b.x;
-                if (along > 0.0 && past < r * 2.6)
+                if (along > 0.0 && past < r * 2.6 && b.z < 5.5)   // mode 6 (0.25.2, white phosphorus): a light with no lamp to see
                 {
                     float mode = b.z;
                     float vis = smoothstep(along - r * (mode > 0.5 ? 1.55 : 0.95), along + r * 0.20, far);
@@ -189,7 +191,8 @@ public static class BlastShader
                 {
                     // Tight localized bounce light on Stobe's inner chest ribs or facial optic housing
                     float mode = b.z;
-                    vec3 bounce = mode > 4.5 ? vec3(0.08, 1.25, 0.18)
+                    vec3 bounce = mode > 5.5 ? vec3(1.30, 0.50, 0.13)
+                                : mode > 4.5 ? vec3(0.08, 1.25, 0.18)
                                 : mode > 2.5 ? vec3(1.25, 0.14, 0.06)
                                 : mode > 1.5 ? vec3(0.08, 0.65, 1.25)
                                 : mode > 0.5 ? vec3(1.15, 0.72, 0.20)
@@ -285,6 +288,32 @@ public static class BlastShader
                 if (dist > r * 8.5) return;
                 float len = sqrt(dd);
                 float tint = c.y;
+                if (tint > 3.5)
+                {
+                    // Stobe's cleaver: 4 a soft glowing line (its edge), 5 a thin jagged arc that jumps about it
+                    bool isArc = tint > 4.5;
+                    float zAt = u * len / r;
+                    float join = (u <= 0.0 || u >= 1.0) ? 0.5 : 1.0;   // two lines meet at a joint: half from each
+                    float beat = 1.0;
+                    if (isArc)
+                    {
+                        vec3 along = seg / len;
+                        vec3 side = normalize(cross(along, abs(along.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+                        vec3 up = cross(along, side);
+                        float strike = floor(c.x * 17.0);
+                        float pin = r * 9.0 * sqrt(max(u * (1.0 - u), 0.0));
+                        vec2 jag = vec2(beamNoise(vec2(zAt * 0.10, strike * 3.7)), beamNoise(vec2(zAt * 0.10 + 41.0, strike * 5.3))) - 0.5
+                                 + 0.45 * (vec2(beamNoise(vec2(zAt * 0.42, strike * 7.1)), beamNoise(vec2(zAt * 0.42 + 19.0, strike * 2.9))) - 0.5);
+                        radial -= (side * jag.x + up * jag.y) * pin;
+                        dist = length(radial);
+                        beat = beamHash(vec2(strike, 3.0)) < 0.28 ? 0.0 : 0.6 + 0.6 * beamHash(vec2(strike, 9.0));
+                    }
+                    else beat = 0.82 + 0.36 * (beamNoise(vec2(zAt * 0.16 - c.x * 9.0, c.x * 2.0)) - 0.5);
+                    float line = exp(-(dist * dist) / (r * r * (isArc ? 0.22 : 0.40)));
+                    float soft = exp(-dist / (r * (isArc ? 1.1 : 1.7))) * (isArc ? 0.38 : 0.42) * (1.0 - smoothstep(r * 5.0, r * 8.5, dist));
+                    add += (vec3(0.95, 1.15, 1.55) * line * 1.5 + vec3(0.10, 0.52, 1.35) * soft) * b.w * beat * join;
+                    return;
+                }
                 bool isBeacon = tint > 2.5;
                 bool isEye = tint > 1.5 && tint <= 2.5;
                 bool isTracer = r < 0.9;
@@ -506,7 +535,8 @@ public static class BlastShader
                     float axial = smoothstep(0.0, 0.16, u) * pow(u, 0.95);
                     float core = exp(-(dist * dist) / (rEff * rEff * 0.24));
                     float halo = exp(-dist / (rEff * 1.15)) * 0.22;
-                    add += (coreCol * core * 1.35 + outerCol * halo) * axial * b.w;
+                    if (c.y > 1.5) add += (mix(outerCol, coreCol, 0.55 * core * core) * core * 0.95 + outerCol * halo * 2.4) * axial * b.w;
+                    else add += (coreCol * core * 1.35 + outerCol * halo) * axial * b.w;
                 }
                 else
                 {

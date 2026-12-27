@@ -54,6 +54,10 @@ New-Item -ItemType Directory -Force (Join-Path $stage "models") | Out-Null
 Copy-Item (Join-Path $here "models\*") (Join-Path $stage "models") -Force
 New-Item -ItemType Directory -Force (Join-Path $stage "flipbooks") | Out-Null
 Copy-Item (Join-Path $here "flipbooks\*") (Join-Path $stage "flipbooks") -Force
+New-Item -ItemType Directory -Force (Join-Path $stage "icons") | Out-Null   # 0.28.3: the vehicle components' item icons (tools\art\render_icons.py)
+Copy-Item (Join-Path $here "icons\*.png") (Join-Path $stage "icons") -Force
+New-Item -ItemType Directory -Force (Join-Path $stage "ui") | Out-Null   # 0.30.0: the panel's terminal look (tools\art\build_foundry_ui.py)
+Copy-Item (Join-Path $here "ui\*") (Join-Path $stage "ui") -Force
 if (Test-Path (Join-Path $here "lang")) {
     New-Item -ItemType Directory -Force (Join-Path $stage "lang") | Out-Null
     Copy-Item (Join-Path $here "lang\meitou.*.txt") (Join-Path $stage "lang") -Force -ErrorAction SilentlyContinue
@@ -72,6 +76,9 @@ $missing = @($named | Where-Object { -not (Test-Path (Join-Path $stage "models\$
 $textures = @(Select-String -Path (Join-Path $here "models\*.material") -Pattern '^\s*texture\s+(\S+\.dds)' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique)
 $missing += @($textures | Where-Object { -not (Test-Path (Join-Path $stage "models\$_")) })
 if ($missing.Count -gt 0) { throw "missing from the stage: $($missing -join ', ') (generate them with tools\art\build_*.py)" }
+# 0.26.0: the rust-tan skin draws pza_canonbody_X for every pza_behemoth_X (StobeLook.Skin): each needs its twin
+$twins = @(Get-ChildItem (Join-Path $stage "models") -Filter "pza_behemoth_*.mesh" | Where-Object { -not (Test-Path (Join-Path $stage ("models\" + $_.Name.Replace("pza_behemoth_", "pza_canonbody_")))) })
+if ($twins.Count -gt 0) { throw "no rust-tan twin for: $($twins.Name -join ', ') (tools\art\parts_out.py --mod)" }
 $handCheck = Join-Path $here "..\tools\art\check_behemoth_hands.py"
 if (Test-Path $handCheck) {
     & python -I $handCheck (Join-Path $stage "models")

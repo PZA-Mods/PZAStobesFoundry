@@ -7,7 +7,7 @@ using Meitou.Simulation.Carriers;
 
 namespace PZA.AirCombat.Meitou;
 
-/// <summary>Console / API command for Behemoths: spawn, spawn_rival, duel, auto, faction, walk, follow, mount, dismount, drive, fly, land, kneel, stand, stomp, sweep, fire, strike, stop, detonate, clear.</summary>
+/// <summary>Console / API command for Behemoths: spawn, spawn_rival, duel, auto, faction, walk, follow, mount, dismount, drive, fly, land, kneel, stand, stomp, sweep, slam, fire, strike, stop, detonate, clear.</summary>
 public sealed record BehemothCommand(string Ask, int Id = 0, Vector3 At = default, float Scale = BehemothRig.ScaleIronGiant,
     bool CylinderHead = false, float Yaw = 0f, CharacterId Target = default, float Forward = 0f, float Turn = 0f, string? Town = null,
     float Altitude = 2200f, byte Team = 0, bool Autonomous = false, int Faction = -1) : SimCommand;
@@ -22,10 +22,13 @@ public readonly record struct BehemothView(
     float AscentPose = 0f, float DescentPose = 0f,
     bool LaserActive = false, Vector3 LaserEnd = default, float LaserPower = 0f, float LaserChargeU = 0f, bool Boost = false,
     float TakeoffU = 0f, float TakeoffBlend = 0f, bool ArmGuns = true, CharacterId Rider = default,
-    byte Team = 0, bool Autonomous = false, int Faction = -1);
+    byte Team = 0, bool Autonomous = false, int Faction = -1, float SlamGround = 0f, float SlamHitY = 0f,
+    bool PalmLow = false, float ReelPitch = 0f, float ReelRoll = 0f,
+    float AimPitch = 0f, float AimYaw = 0f, bool PunchHigh = false, float FootTurnL = 0f, float FootTurnR = 0f, byte Lost = 0,
+    byte Extra = 0, float ExtraU = 0f, float ExtraW = 0f, float HeadPitch = 0f, float Slope = 0f);   // 0.28.0: what lies over his stance (a BehemothMoves.Move; 0 none), how far in, how much
 
 /// <summary>One detached tumbling Behemoth part after detonation (machinima breakup debris).</summary>
-public readonly record struct BehemothDebrisView(int Id, string Mesh, Vector3 Pos, Quaternion Rot, float Scale);
+public readonly record struct BehemothDebrisView(int Id, string Mesh, Vector3 Pos, Quaternion Rot, float Scale, bool Guns = false);   // Guns: his arm guns were on (0.27.2)
 
 public sealed class Behemoths
 {
@@ -45,9 +48,57 @@ public sealed class Behemoths
     public const float ArmFieldDuration = 1.15f;
     public const float ArmFlakDuration = 1.35f;
     public const int ArmFlakBurstCount = 5;
+    public const float ArmFieldAt = 0.34f, ArmFlakAt = 0.28f, ArmFlakGap = 0.14f;   // seconds into the clip: the shots
     public const float RoarDuration = 2.40f;
     public const float LandDuration = 1.95f;
+    /// <summary>0.17.46: the sword flourish (action 10). Pure show: it deals no damage and any order, threat or hit ends it at once.</summary>
+    public const byte Flourish = 10;
+    /// <summary>0.20.0: the ground slam (action 11): he leaps and drives the cleaver into the ground (BehemothSlam). Hits and orders do not stop it.</summary>
+    public const byte Slam = 11;
+    /// <summary>The slam's wave: its blast radius and damage, how many radii the knock-down wave runs, and its effect kind.</summary>
+    public static float SlamRadius(float scale) => 260f * scale + 60f;
+    public const float SlamDamage = 120f, SlamReach = 2.8f;
+    public const byte SlamFx = 26;
+    /// <summary>0.21.0: the lightning palm (action 12): seven hand signs, a charge, a dash at the target and the palm driven into it (BehemothPalm).</summary>
+    public const byte Palm = 12;
+    /// <summary>0.28.0: shot out of the sky: he falls, spinning, onto his front (BehemothMoves.Crash), skids and bursts.</summary>
+    public const byte Crash = 14;
+    /// <summary>0.28.0: down on the ground: beside a fire (down, there, up again) or switched off (down, off, waking).</summary>
+    public const byte SitDown = 15, Sitting = 16, SitUp = 17, PowerDown = 18, PowerOff = 19, WakeUp = 20;
+    public static bool Resting(byte action) => action is >= SitDown and <= WakeUp;
+    static BehemothMoves.Move RestMove(byte action) => action switch
+    {
+        SitDown => BehemothMoves.Move.SitDown, Sitting => BehemothMoves.Move.Sitting, SitUp => BehemothMoves.Move.SitUp,
+        WakeUp => BehemothMoves.Move.WakeUp, Crash => BehemothMoves.Move.Crash, _ => BehemothMoves.Move.PowerDown,
+    };
+    /// <summary>When he meets the ground in SitDown and PowerDown (s on the move's clock).</summary>
+    const float SatAt = 1.86f, DroppedAt = 0.45f + 1.86f * 0.9f;
+
+    /// <summary>0.27.0: his death: down on a knee, a try to stand, over onto his chest, and there he bursts (BehemothMoves.Fall). Seconds on the move's clock.</summary>
+    public const byte Fall = 13;
+    public const float FallDuration = 3.0f, FallKneeAt = 0.74f, FallLandAt = 2.78f, FallBurstAt = 2.90f;
+    /// <summary>The palm hits one thing hard: a small blast, a short wave. Its effect kinds: the blow, a hand sign, the lightning's chirp.</summary>
+    public static float PalmRadius(float scale) => 110f * scale + 30f;
+    public const float PalmDamage = 320f, PalmReach = 1.3f;
+    public const byte PalmFx = 27, SignFx = 28, ChirpFx = 29;
+    /// <summary>How far he dashes with no target, and at most; how fast he turns after a target while he signs (rad/s).</summary>
+    public const float PalmRun = 1500f, PalmRunMax = 2600f, PalmTurn = 1.6f;
+    /// <summary>These moves carry his whole body, feet and rider by their own clip; hits and orders do not stop them.</summary>
+    public static bool FullClip(byte action) => action is Slam or Palm;
     public const int PalmSalvoCount = 3;
+    /// <summary>0.22.0: the size of the Stobe whose palm rocket is being fired (set just before the call, read by the host's fireRocket).</summary>
+    public float RocketScale = 0.22f;
+    /// <summary>0.24.0: the white phosphorus shells Stobes fired this tick (from his palm, at a spot): the host launches them and empties it.</summary>
+    public readonly List<(Vector3 From, Vector3 At)> WpShots = [];
+    /// <summary>0.22.0: a palm rocket by its Stobe's size: the 23 m one fires the launcher's rocket (6 m blast, 100 damage); a bigger one's
+    /// blast and damage grow with his height (27 m and 455 at 106 m), with a bigger burst to match. Same name, so it flies and is drawn as a rocket.</summary>
+    public static GunSpec RocketFor(float scale)
+    {
+        float k = Math.Clamp(scale / 0.22f, 1f, 5f);
+        if (k < 1.5f) return GunSpec.Rocket;
+        byte burst = k >= 3.5f ? (byte)9 : (byte)6;
+        return GunSpec.Rocket with { Shell = GunSpec.Rocket.Shell with { BlastRadius = 60f * k, Damage = 100f * k, BurstFx = burst, GroundFx = burst } };
+    }
 
     sealed class FootState
     {
@@ -63,6 +114,7 @@ public sealed class Behemoths
         public Vector3 Pos;         // ground point under pelvis
         public float Yaw, Speed, Scale;
         public float Hp, MaxHp;
+        public byte Lost;   // 0.23.0: how much of the left arm has broken off (BehemothPace.ArmLost)
         public bool CylinderHead;
         public bool HasGoal;
         public Vector3 Goal;
@@ -78,6 +130,7 @@ public sealed class Behemoths
         public int ActionFiredCount;
         public Vector3 FireAim;
         public bool HasFireAim;
+        public bool WpShot;   // 0.24.0: the palm fires one white phosphorus shell, not its rockets
         public Vector3 LaserNow;
         public CharacterId PendingRider = CharacterId.None;
         public bool PendingDismount;
@@ -97,6 +150,20 @@ public sealed class Behemoths
         public float WashCooldown;
         public float GaitPhase;
         public float SinceImpact = 10f;
+        // 0.22.0: a hard hit: how hard (0..1), how long ago, and which way it threw him (not saved, as his moves are not)
+        public float ReelPower, ReelAge = 60f;
+        public Vector3 ReelDir;
+        // 0.28.0: which way he flinches, the steady fire he is under and his forearms' answer to it, the piece of his arm just lost; what he does with nothing to do
+        public byte HitMove, IdleMove;
+        public float Heat, ShieldFor, ShieldW, ShieldAge, StumpAge = 99f, CalmAge, IdleAge, IdleWait = 5f, HeadPitch, Slope;
+        public int IdleCount;
+        public Vector3 WatchAt, SitFace, CrashVel;
+        public bool Watching, GoSit, AutoSat, RiseSoon;
+        public float DropSpeed, Skid, SkidDust;
+        // who he owes a blow (another Stobe that hit him hard), when he may owe the next one, and whether the blow he is giving is one he owed
+        public int Grudge, AnswerAt;
+        public float GrudgeWait;
+        public bool Answering;
         public float HeadYaw;
         public int NextSwingFoot;   // 0 = left, 1 = right
         public FootState Left = new(), Right = new();
@@ -110,6 +177,17 @@ public sealed class Behemoths
         public float AiLaserCooldown;
         public float AiLeapCooldown;
         public float AiRoarCooldown;
+        public float AiSlamCooldown;
+        // the slam: the ground (world Y) he stands on, and that under his two landing spots and the blade's
+        public float SlamHome, SlamLandL, SlamLandR, SlamHitY;
+        public Vector3 SlamFromL, SlamFromR;
+        // the lightning palm: who it is meant for (a Behemoth, a character, or only a spot), its line and length once he dashes, and the low strike
+        public int PalmRival;
+        public CharacterId PalmMark;
+        public bool PalmAimed, PalmLow, PalmLocked;
+        public Vector3 PalmSpot;
+        public float PalmDash, PalmRan;
+        public float AiPalmCooldown;
         public float AiStrafeSign = 1f;
         public float AiStrafeTimer;
         public bool AiLeaping;
@@ -130,10 +208,12 @@ public sealed class Behemoths
         public Vector3 Pos, Vel, Spin;
         public Quaternion Rot = Quaternion.Identity;
         public float Scale, Radius, Age;
-        public bool Resting;
+        public bool Resting, Guns;
     }
 
     readonly List<Behemoth> _list = [];
+    /// <summary>0.27.0: those already dead, on their way to the ground: nobody aims at them, orders them, hits them or saves them.</summary>
+    readonly List<Behemoth> _dying = [];
     readonly List<Debris> _debris = [];
     readonly Dictionary<int, long> _lastBarkTick = [];   // per-slot cooldown so NPC panic barks roll naturally without spam
     int _nextId, _nextDebrisId;
@@ -184,13 +264,282 @@ public sealed class Behemoths
         return new(wx, gy + BehemothRig.AnkleHeight * scale, wz);
     }
 
+    /// <summary>Stops a running flourish; the renderer's smoother carries him back to his stance.</summary>
+    static void EndFlourish(Behemoth b, string why)
+    {
+        if (b.ActionKind != Flourish) return;
+        b.ActionKind = 0;
+        b.ActionAge = 0f;
+        Counters.Add("behemoth.flourish_stopped." + why);
+    }
+
+    static bool OnGround(Behemoth b) => !b.Flying && b.Altitude <= 5f && b.TakeoffAge < 0f;
+
+    static Vector3 Local(Behemoth b, Vector3 p) => LeftOf(b.Yaw) * (p.X * b.Scale) + ForwardOf(b.Yaw) * (p.Z * b.Scale);
+
+    /// <summary>Where the slam's blade enters the ground.</summary>
+    public static Vector3 SlamHit(BehemothView b) =>
+        new Vector3(b.Pos.X, b.SlamHitY, b.Pos.Z) + (LeftOf(b.Yaw) * BehemothSlam.Hit.X + ForwardOf(b.Yaw) * BehemothSlam.Hit.Z) * b.Scale;
+
+    void StartSlam(World world, Behemoth b)
+    {
+        b.Kneeling = false;
+        b.Speed = 0f;
+        b.ActionKind = Slam;
+        b.ActionAge = 0f;
+        b.ActionFiredCount = 0;
+        Span<Quaternion> q = stackalloc Quaternion[BehemothSlam.Parts];
+        var (_, landL, landR) = BehemothSlam.Sample(BehemothSlam.LandU, q);
+        float Ground(Vector3 local) { var p = b.Pos + Local(b, local); return Math.Clamp(GroundAt(world, p.X, p.Z, b.Pos.Y), b.Pos.Y - 180f * b.Scale, b.Pos.Y + 180f * b.Scale); }
+        b.SlamHome = b.Pos.Y;
+        b.SlamLandL = Ground(landL);
+        b.SlamLandR = Ground(landR);
+        b.SlamHitY = Ground(BehemothSlam.Hit);
+        b.SlamFromL = b.Left.Planted;
+        b.SlamFromR = b.Right.Planted;
+        Counters.Add("behemoth.slam");
+    }
+
+    /// <summary>The slam moves his feet from the leap on: from where they stood, by the clip, onto the ground they come down on, and home again.</summary>
+    static void SlamFeet(World world, Behemoth b)
+    {
+        float u = b.ActionAge / BehemothSlam.Duration;
+        if (u < BehemothSlam.LeapU) { b.SlamFromL = b.Left.Planted; b.SlamFromR = b.Right.Planted; return; }
+        Span<Quaternion> q = stackalloc Quaternion[BehemothSlam.Parts];
+        var (_, landL, landR) = BehemothSlam.Sample(BehemothSlam.LandU, q);
+        var (_, homeL, homeR) = BehemothSlam.Sample(BehemothSlam.LeapU, q);
+        var (_, atL, atR) = BehemothSlam.Sample(u, q);
+        float left = 1f - Math.Clamp((u - BehemothSlam.LeapU) / (0.6f * (BehemothSlam.LandU - BehemothSlam.LeapU)), 0f, 1f);
+        left = left * left * (3f - 2f * left);
+        void Put(FootState f, Vector3 at, Vector3 home, Vector3 land, float landY, Vector3 from)
+        {
+            Vector3 World(Vector3 p)
+            {
+                float t = Math.Clamp(HorizontalDist(p, home) / MathF.Max(1f, HorizontalDist(land, home)), 0f, 1f);
+                float ownY = StandingAnkle(world, b.Pos, b.Yaw, b.Scale, ReferenceEquals(f, b.Left)).Y - BehemothRig.AnkleHeight * b.Scale;
+                return b.Pos with { Y = ownY + (landY - ownY) * t + p.Y * b.Scale } + Local(b, p);
+            }
+            f.Planted = World(at) + (from - World(home)) * left;
+            f.PlantedYaw = b.Yaw;
+            f.Swinging = false;
+        }
+        Put(b.Left, atL, homeL, landL, b.SlamLandL, b.SlamFromL);
+        Put(b.Right, atR, homeR, landR, b.SlamLandR, b.SlamFromR);
+    }
+
+    /// <summary>The lightning palm at a spot (what stands there is followed: a Behemoth first, then a person), or straight ahead.</summary>
+    void StartPalm(World world, Behemoth b, Vector3? at)
+    {
+        b.Kneeling = false;
+        b.HasGoal = false;
+        b.PilotDrive = false;
+        b.DriveForward = b.DriveTurn = 0f;
+        b.Speed = 0f;
+        b.ActionKind = Palm;
+        b.ActionAge = 0f;
+        b.ActionFiredCount = 0;
+        b.PalmRival = 0;
+        b.PalmMark = CharacterId.None;
+        b.PalmLow = b.PalmLocked = false;
+        b.PalmDash = b.PalmRan = 0f;
+        b.PalmAimed = at is not null;
+        if (at is { } spot)
+        {
+            b.PalmSpot = spot;
+            float best = float.PositiveInfinity;
+            foreach (var other in _list)
+            {
+                float d = HorizontalDist(other.Pos, spot);
+                if (other.Id == b.Id || other.Altitude > 60f * other.Scale || d > 320f * other.Scale + 60f || d >= best) continue;
+                (best, b.PalmRival) = (d, other.Id);
+            }
+            if (b.PalmRival == 0)
+            {
+                best = 90f;
+                var table = world.Characters;
+                for (int s = 0; s < table.HighWater; s++)
+                {
+                    if (!table.Next[s].Alive || table.Cold(s) is not { Medical.Dead: false } || table.IdOf(s) == b.Rider || !AirMath.Ok(table.Next[s].Position)) continue;
+                    float d = HorizontalDist(table.Next[s].Position, spot);
+                    if (d < best) (best, b.PalmMark) = (d, table.IdOf(s));
+                }
+            }
+        }
+        Counters.Add("behemoth.palm");
+    }
+
+    /// <summary>Where the palm's target is now; one that is gone leaves the spot it was last at.</summary>
+    Vector3 PalmTarget(World world, Behemoth b)
+    {
+        if (b.PalmRival != 0 && _list.Find(x => x.Id == b.PalmRival) is { } rival) b.PalmSpot = rival.Pos;
+        else if (!b.PalmMark.IsNone && world.Characters.TryResolveNext(b.PalmMark, out int slot) && AirMath.Ok(world.Characters.Next[slot].Position))
+            b.PalmSpot = world.Characters.Next[slot].Position;
+        return b.PalmSpot;
+    }
+
+    /// <summary>How far to run so the palm lands on a target <paramref name="dist"/> away: never backwards, never past the longest run.</summary>
+    public static float PalmDashLength(float dist, bool low, float scale) =>
+        float.IsFinite(dist) ? Math.Clamp(dist - (low ? BehemothPalm.Low.Z : BehemothPalm.High.Z) * scale, 0f, PalmRunMax * scale) : 0f;
+
+    /// <summary>One tick of the lightning palm: he turns after the target while he signs, locks his line, runs it and strikes.</summary>
+    void StepPalm(World world, Behemoth b, float dt, float ratio, Action<Vector3, byte> fx, Action<Vector3, float, float, string, byte> blast,
+        Action<Vector3, float, float, string>? crush, Action<Vector3, float, float, bool>? stumble)
+    {
+        float u = b.ActionAge / BehemothPalm.Duration;
+        // events in their order: seven signs, the charge, the dash's chirp, the blow
+        while (b.ActionFiredCount < BehemothPalm.Signs + 3)
+        {
+            int n = b.ActionFiredCount;
+            float due = n < BehemothPalm.Signs ? BehemothPalm.SignU + n * BehemothPalm.SignGap
+                      : n == BehemothPalm.Signs ? BehemothPalm.ChargeU : n == BehemothPalm.Signs + 1 ? BehemothPalm.DashU : BehemothPalm.StrikeU;
+            if (u < due) break;
+            b.ActionFiredCount++;
+            if (n < BehemothPalm.Signs + 2)
+            {
+                fx(PalmPlace(ToView(b)), n < BehemothPalm.Signs ? SignFx : ChirpFx);
+                Counters.Add(n < BehemothPalm.Signs ? "behemoth.palm_sign" : "behemoth.palm_chirp");
+                continue;
+            }
+            var hitAt = PalmPlace(ToView(b));
+            _immuneBehemothId = b.Id;
+            _exemptRider = b.Rider;
+            try
+            {
+                blast(hitAt, PalmRadius(b.Scale), PalmDamage * MathF.Max(1f, ratio), $"behemoth {b.Id} lightning palm", PalmFx);
+                crush?.Invoke(hitAt, 160f * b.Scale + 50f, 2000f * MathF.Max(1f, ratio), $"behemoth {b.Id} lightning palm");
+            }
+            finally { _immuneBehemothId = 0; _exemptRider = CharacterId.None; }
+            Counters.Add(b.PalmLow ? "behemoth.palm_hit_low" : "behemoth.palm_hit");
+        }
+
+        if (!b.PalmLocked && b.PalmAimed)
+        {
+            var to = PalmTarget(world, b) - b.Pos;
+            if (to.X * to.X + to.Z * to.Z > 1f)
+            {
+                float err = BehemothMath.WrapAngle(MathF.Atan2(to.X, to.Z) - b.Yaw), step = PalmTurn / MathF.Sqrt(MathF.Max(1f, ratio)) * dt;
+                b.Yaw = BehemothMath.WrapAngle(b.Yaw + Math.Clamp(err, -step, step));
+            }
+        }
+        if (!b.PalmLocked && u >= BehemothPalm.DashU)
+        {
+            b.PalmLocked = true;
+            b.PalmLow = b.PalmAimed && b.PalmRival == 0;
+            b.PalmDash = b.PalmAimed ? PalmDashLength(HorizontalDist(PalmTarget(world, b), b.Pos), b.PalmLow, b.Scale) : PalmRun * b.Scale;
+            b.PalmRan = 0f;
+            b.CrushCooldown = 0f;
+        }
+        if (!b.PalmLocked) return;
+        float ran = BehemothPalm.Travel(u);
+        if (ran <= b.PalmRan) return;
+        b.Pos += ForwardOf(b.Yaw) * (b.PalmDash * (ran - b.PalmRan));
+        b.PalmRan = ran;
+        if (b.CrushCooldown <= 0f && b.PalmDash > 60f * b.Scale)
+        {
+            b.CrushCooldown = 0.12f;      // he goes through what stands in his way, and people beside his line are thrown aside
+            _exemptRider = b.Rider;
+            try
+            {
+                crush?.Invoke(b.Pos + ForwardOf(b.Yaw) * (120f * b.Scale), 95f * b.Scale + 55f, 750f * MathF.Max(1f, ratio), $"behemoth {b.Id} dash");
+                stumble?.Invoke(b.Pos, 200f * b.Scale + 50f, 0.8f, true);
+            }
+            finally { _exemptRider = CharacterId.None; }
+        }
+    }
+
+    /// <summary>The middle of his right palm in the world.</summary>
+    public static Vector3 PalmPlace(BehemothView b)
+    {
+        var hand = BuildParts(b)[8];
+        return hand.Pos + Vector3.Transform(BehemothPalm.PalmAt * b.Scale, hand.Rot);
+    }
+
+    /// <summary>From the charge on the palm's clip moves his feet, over the ground under each; until then he stands and steps round as he turns.</summary>
+    const float PalmFeetU = 3f / BehemothPalm.Duration;
+    static void PalmFeet(World world, Behemoth b)
+    {
+        float u = b.ActionAge / BehemothPalm.Duration;
+        if (u < PalmFeetU) { b.SlamFromL = b.Left.Planted; b.SlamFromR = b.Right.Planted; return; }
+        var (_, atL, atR) = BehemothPalm.Sample(u, b.PalmLow, []);
+        float left = 1f - Math.Clamp((u - PalmFeetU) / 0.045f, 0f, 1f);
+        left = left * left * (3f - 2f * left);
+        void Put(FootState f, Vector3 at, Vector3 from)
+        {
+            var p = b.Pos + Local(b, at);
+            p.Y = Math.Clamp(GroundAt(world, p.X, p.Z, b.Pos.Y), b.Pos.Y - 120f * b.Scale, b.Pos.Y + 120f * b.Scale) + at.Y * b.Scale;
+            f.Planted = Vector3.Lerp(p, from, left);
+            f.PlantedYaw = b.Yaw;
+            f.Swinging = false;
+        }
+        Put(b.Left, atL, b.SlamFromL);
+        Put(b.Right, atR, b.SlamFromR);
+    }
+
+    /// <summary>Is a slam worth it: a crowd of enemies where the blade comes down and none of his own among them.</summary>
+    static bool SlamPays(World world, Behemoth b, Func<int, int, bool>? isEnemy)
+    {
+        var at = b.Pos + Local(b, BehemothSlam.Hit);
+        float near = SlamRadius(b.Scale) * 1.6f;
+        var table = world.Characters;
+        int mine = b.Faction >= 0 ? b.Faction : world.Player.Faction, foes = 0;
+        for (int s = 0; s < table.HighWater; s++)
+        {
+            if (!table.Next[s].Alive || table.Cold(s) is not { Medical: { Dead: false } medical } cold) continue;
+            var id = table.IdOf(s);
+            if (id == b.Rider || !AirMath.Ok(table.Next[s].Position) || HorizontalDist(table.Next[s].Position, at) > near) continue;
+            if (b.Faction == -2) { if (!medical.Incapacitated) foes++; continue; }
+            if (isEnemy is not null && cold.Faction != mine && isEnemy(mine, cold.Faction)) { if (!medical.Incapacitated) foes++; }
+            else if (cold.Faction == mine || cold.Faction == world.Player.Faction) return false;
+        }
+        return foes >= 3;
+    }
+
     Behemoth? Find(int id) => id > 0 ? _list.Find(x => x.Id == id) : (_list.Count > 0 ? _list[^1] : null);
 
     public void Command(World world, BehemothCommand c, Action<string> note, Action<Vector3, byte> fx,
         Action<Vector3, float, float, string, byte> blast, Action<Vector3, Vector3, float>? onCityAssault = null)
     {
+        if (c.Ask is not ("flourish" or "spawn" or "wow" or "armguns" or "boost") && Find(c.Id) is { ActionKind: Flourish } showing
+            && (c.Ask != "drive" || MathF.Abs(c.Forward) > 0.01f || MathF.Abs(c.Turn) > 0.01f))
+            EndFlourish(showing, "order");
+        if (c.Ask is "mount" or "dismount" or "fly" or "kneel" && Find(c.Id) is { } moving && FullClip(moving.ActionKind)) { note($"behemoth {moving.Id} busy"); return; }
+        if (Find(c.Id) is { } down && Resting(down.ActionKind)
+            && c.Ask is "mount" or "dismount" or "fly" or "kneel" or "stand" or "stomp" or "sweep" or "slam" or "palm" or "wow" or "flourish" or "fire" or "wp" or "strike" or "laser" or "field" or "flak"
+            && Find(c.Id) is { } sat && Resting(sat.ActionKind))
+        {
+            sat.RiseSoon = true;
+            note($"behemoth {sat.Id} is down: he gets up first");
+            return;
+        }
         switch (c.Ask)
         {
+            case "sit":
+            case "power":
+            {
+                var b = Find(c.Id);
+                if (b is null) { note($"behemoth {c.Ask}: none spawned"); return; }
+                if (Resting(b.ActionKind) && (c.Ask == "sit" || b.ActionKind is not (SitDown or Sitting))) { b.RiseSoon = true; note($"behemoth {b.Id} gets up"); return; }
+                if (b.ActionKind != 0 && !Resting(b.ActionKind)) { note($"behemoth {b.Id} busy"); return; }
+                if (!OnGround(b) || b.Kneeling || b.KneelBlend > 0.03f || b.PendingDismount || !b.PendingRider.IsNone) { note($"behemoth {b.Id} {c.Ask}: he has to stand on the ground first"); return; }
+                b.HasGoal = b.PilotDrive = b.Autonomous = b.AutoSat = b.RiseSoon = b.GoSit = false;
+                b.FollowTarget = CharacterId.None;
+                if (c.Ask == "sit")
+                {
+                    var fire = FireNear(world, b.Pos, 2500f * b.Scale + 600f);
+                    b.SitFace = fire ?? b.Pos + ForwardOf(b.Yaw) * 100f;
+                    b.GoSit = true;
+                    b.ReelAge = MathF.Max(b.ReelAge, 3f);
+                    note($"behemoth {b.Id} sits down" + (fire is null ? "" : " by the fire"));
+                    return;
+                }
+                b.ActionAge = b.ActionKind == 0 ? 0f : DroppedAt;   // from beside the fire he only sinks
+                b.ActionFiredCount = b.ActionKind == 0 ? 0 : 1;
+                b.ActionKind = PowerDown;
+                b.Speed = 0f;
+                Counters.Add("behemoth.power_down");
+                note($"behemoth {b.Id} powers down");
+                return;
+            }
             case "mount":
             {
                 var b = Find(c.Id);
@@ -284,6 +633,7 @@ public sealed class Behemoths
                 return;
             }
             case "fire":
+            case "wp":
             case "strike":
             case "laser":
             case "field":
@@ -323,6 +673,9 @@ public sealed class Behemoths
                 {
                     var aim = c.At;
                     aim.Y = GroundAt(world, aim.X, aim.Z, b.Pos.Y) + 15f;
+                    // 0.22.0: rockets aimed at the spot another Stobe stands on go for his chest, not his feet
+                    if (c.Ask == "fire" && _list.Find(o => o.Id != b.Id && HorizontalDist(o.Pos, aim) < 260f * o.Scale + 40f) is { } foe)
+                        aim = foe.Pos + new Vector3(0f, 620f * foe.Scale, 0f);
                     b.FireAim = aim;
                     b.HasFireAim = true;
                     hasTarget = true;
@@ -352,6 +705,7 @@ public sealed class Behemoths
                 }
                 if (c.Ask == "field")
                 {
+                    if (b.Lost >= 2) { note($"behemoth {b.Id} field gun: it went with his left forearm"); return; }
                     b.ActionKind = 6;
                     Counters.Add("behemoth.arm_field");
                     note($"behemoth {b.Id} aiming left-arm Field Gun{(hasTarget ? " on " + AirSystem.V(b.FireAim) : "")}!");
@@ -366,6 +720,15 @@ public sealed class Behemoths
                 }
                 float range = hasTarget ? Ballistic.Range(b.Pos, b.FireAim) : 0f;
                 bool ballistic = c.Ask == "strike" || (hasTarget && range >= Ballistic.MinRange);
+                if (c.Ask == "wp" && !hasTarget) { note("behemoth wp: needs <x_m> <z_m>"); return; }
+                b.WpShot = c.Ask == "wp";
+                if (b.WpShot)
+                {
+                    b.ActionKind = 3;
+                    Counters.Add("behemoth.wp");
+                    note($"behemoth {b.Id} raising his palm to fire white phosphorus at {AirSystem.V(b.FireAim)}");
+                    return;
+                }
                 if (ballistic && !hasTarget) { note("behemoth strike: needs <x_m> <z_m>"); return; }
                 b.ActionKind = ballistic ? (byte)4 : (byte)3;
                 note(ballistic
@@ -625,8 +988,47 @@ public sealed class Behemoths
             }
             case "stop":
             {
-                foreach (var b in _list) if (c.Id == 0 || b.Id == c.Id) { b.HasGoal = false; b.FollowTarget = CharacterId.None; b.PilotDrive = false; b.Autonomous = false; b.AiLeaping = false; b.HasAiLookAt = false; }
+                foreach (var b in _list) if (c.Id == 0 || b.Id == c.Id) { b.GoSit = false; b.HasGoal = false; b.FollowTarget = CharacterId.None; b.PilotDrive = false; b.Autonomous = false; b.AiLeaping = false; b.HasAiLookAt = false; }
                 note("behemoth stopped");
+                return;
+            }
+            case "flourish":
+            {
+                var b = Find(c.Id);
+                if (b is null) { note("behemoth flourish: none spawned"); return; }
+                if (b.ActionKind != 0) { note($"behemoth {b.Id} busy"); return; }
+                if (b.Flying || b.Altitude > 5f || b.Kneeling || b.KneelBlend > 0.05f || b.Speed > 5f || b.HasGoal || b.PilotDrive)
+                {
+                    note($"behemoth {b.Id} flourish: he has to stand still on the ground first");
+                    return;
+                }
+                b.ActionKind = Flourish;
+                b.ActionAge = 0f;
+                b.ActionFiredCount = 0;
+                Counters.Add("behemoth.flourish");
+                note($"behemoth {b.Id} sword flourish");
+                return;
+            }
+            case "slam":
+            {
+                var b = Find(c.Id);
+                if (b is null) { note("behemoth slam: none spawned"); return; }
+                if (b.ActionKind != 0) { note($"behemoth {b.Id} busy"); return; }
+                if (!OnGround(b) || b.PendingDismount || !b.PendingRider.IsNone) { note($"behemoth {b.Id} slam: he has to stand on the ground first"); return; }
+                StartSlam(world, b);
+                note($"behemoth {b.Id} ground slam!");
+                return;
+            }
+            case "palm":
+            {
+                var b = Find(c.Id);
+                if (b is null) { note("behemoth palm: none spawned"); return; }
+                if (b.ActionKind != 0) { note($"behemoth {b.Id} busy"); return; }
+                if (!OnGround(b) || b.PendingDismount || !b.PendingRider.IsNone) { note($"behemoth {b.Id} palm: he has to stand on the ground first"); return; }
+                if (b.Lost >= 1) { note($"behemoth {b.Id} palm: he cannot make the signs without his left hand"); return; }
+                Vector3? at = AirMath.Ok(new Vector3(c.At.X, 0f, c.At.Z)) && (c.At.X != 0f || c.At.Z != 0f) ? new Vector3(c.At.X, b.Pos.Y, c.At.Z) : null;
+                StartPalm(world, b, at);
+                note($"behemoth {b.Id} lightning palm" + (b.PalmRival != 0 ? $" at behemoth {b.PalmRival}" : !b.PalmMark.IsNone ? " at a person" : at is { } to ? $" at {AirSystem.V(to)}" : ""));
                 return;
             }
             case "wow":
@@ -654,8 +1056,9 @@ public sealed class Behemoths
             case "clear":
             {
                 foreach (var b in _list) if (!b.Rider.IsNone) Dismount(world, b, note);
-                int n = _list.Count, d = _debris.Count;
+                int n = _list.Count + _dying.Count, d = _debris.Count;
                 _list.Clear();
+                _dying.Clear();
                 _debris.Clear();
                 note($"behemoth cleared ({n} giants, {d} debris)");
                 return;
@@ -816,6 +1219,18 @@ public sealed class Behemoths
     static Vector3 ComputeSeatPos(BehemothView b)
     {
         float s = b.Scale;
+        if (Resting(b.ActionKind))
+        {
+            var sat = BuildParts(b)[1];   // 0.28.0: he sits, the rider with him
+            return sat.Pos + Vector3.Transform((BehemothRig.ShoulderSeatL + new Vector3(0f, 12f, 0f)) * s, sat.Rot);
+        }
+        if (FullClip(b.ActionKind) && ClipWeight(b) is > 0f and var w)
+        {
+            // 0.20.0: the rider goes with his shoulder through the leap
+            var torso = BuildParts(b)[1];
+            var on = torso.Pos + Vector3.Transform((BehemothRig.ShoulderSeatL + new Vector3(0f, 12f, 0f)) * s, torso.Rot);
+            return Vector3.Lerp(ComputeSeatPos(b with { ActionKind = 0 }), on, w);
+        }
         var yawQ = Quaternion.CreateFromAxisAngle(Vector3.UnitY, b.Yaw);
         float kneelDrop = BehemothRig.PelvisHeight * 0.42f * s * Math.Clamp(b.KneelBlend, 0f, 1f);
         float groundPelvisY = MathF.Min(b.Pos.Y, MathF.Min(b.AnkleL.Y, b.AnkleR.Y) - BehemothRig.AnkleHeight * s + 15f * s)
@@ -829,7 +1244,7 @@ public sealed class Behemoths
         float hoverBreathe = b.FlightBlend * MathF.Sin(b.FlightPhase * 1.7f) * 0.045f;
         float leanPitch = Math.Clamp(b.Speed / 120f, 0f, 1f) * 0.08f * (1f - b.FlightBlend) + b.KneelBlend * 0.22f + hoverBreathe;
         var torsoPos = pelvisPos + Vector3.Transform(BehemothRig.Waist * s, pelvisRot);
-        var torsoRot = Quaternion.Normalize(pelvisRot * Quaternion.CreateFromAxisAngle(Vector3.UnitX, leanPitch));
+        var torsoRot = Quaternion.Normalize(pelvisRot * Quaternion.CreateFromAxisAngle(Vector3.UnitX, leanPitch) * Quaternion.CreateFromYawPitchRoll(0f, b.ReelPitch * 0.45f, b.ReelRoll * 0.35f));
         return torsoPos + Vector3.Transform((BehemothRig.ShoulderSeatL + new Vector3(0f, 12f, 0f)) * s, torsoRot);
     }
 
@@ -879,21 +1294,24 @@ public sealed class Behemoths
     void Detonate(World world, Behemoth b, Action<string> note, Action<Vector3, byte> fx,
         Action<Vector3, float, float, string, byte> blast)
     {
-        if (!_list.Remove(b)) return;
+        if (!_list.Remove(b) && !_dying.Remove(b)) return;
         if (!b.Rider.IsNone) Dismount(world, b, note, eject: true);
         var view = ToView(b);
         var parts = BuildParts(view);
-        var blastCenter = b.Pos + new Vector3(0f, BehemothRig.PelvisHeight * b.Scale * 0.9f, 0f);
+        var blastCenter = b.ActionKind == Fall ? Vector3.Lerp(parts[0].Pos, parts[2].Pos, 0.4f)   // where he lies
+            : b.Pos + new Vector3(0f, BehemothRig.PelvisHeight * b.Scale * 0.9f, 0f);
         float power = 140f + 160f * b.Scale;
 
         for (int i = 0; i < parts.Length; i++)
         {
             if (_debris.Count >= MaxDebris) _debris.RemoveAt(0);
+            if (BehemothPace.Gone(b.Lost, i)) continue;   // already on the ground somewhere
             var (mesh, worldPos, worldRot, box) = parts[i];
             var (vel, spin) = BehemothMath.DebrisImpulse(worldPos, blastCenter, power, i);
             float radius = MathF.Max(4f, MathF.Min(box.Size.X, MathF.Min(box.Size.Y, box.Size.Z)) * 0.45f * b.Scale);
             _debris.Add(new Debris
             {
+                Guns = b.ArmGuns,
                 Id = ++_nextDebrisId,
                 Mesh = mesh,
                 Pos = worldPos,
@@ -903,6 +1321,14 @@ public sealed class Behemoths
                 Scale = b.Scale,
                 Radius = radius
             });
+        }
+        {
+            // 0.19.0: his cleaver flies off too, from his hand or from his back
+            if (_debris.Count >= MaxDebris) _debris.RemoveAt(0);
+            bool inHand = AirFrame.SwordOut(b.ActionKind, view.ActionU);
+            var (at, turn) = AirFrame.SwordPlace(parts[1].Pos, parts[1].Rot, parts[8].Pos, parts[8].Rot, b.Scale, inHand ? 1f : 0f);
+            var (vel, spin) = BehemothMath.DebrisImpulse(at, blastCenter, power, parts.Length);
+            _debris.Add(new Debris { Id = ++_nextDebrisId, Mesh = AirFrame.SwordMesh, Pos = at, Vel = vel, Spin = spin, Rot = turn, Scale = b.Scale, Radius = MathF.Max(4f, 36f * b.Scale) });
         }
 
         Counters.Add("behemoth.detonated");
@@ -923,6 +1349,8 @@ public sealed class Behemoths
         float s = b.Scale;
         float kneelDrop = BehemothRig.PelvisHeight * 0.42f * s * Math.Clamp(b.KneelBlend, 0f, 1f);
         var origin = new Vector3(b.Pos.X, b.Pos.Y + b.Altitude + BehemothRig.PelvisHeight * s - b.Dip - kneelDrop, b.Pos.Z);
+        if (FullClip(b.ActionKind)) origin = SlamPelvis(b, origin, stackalloc Quaternion[BehemothSlam.Parts]);
+        else if (Resting(b.ActionKind)) origin = BuildParts(b)[0].Pos;
         var rot = Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.UnitY, b.Yaw) * Quaternion.CreateFromAxisAngle(Vector3.UnitX, b.PitchTilt));
         var torsoBox = new HitBox((BehemothRig.Waist + BehemothRig.BoxTorso.Center) * s, BehemothRig.BoxTorso.Size * (0.5f * s), true);
         var headBox = new HitBox((BehemothRig.Waist + BehemothRig.Neck + BehemothRig.BoxHead.Center) * s, BehemothRig.BoxHead.Size * (0.5f * s), true);
@@ -931,6 +1359,16 @@ public sealed class Behemoths
         var legRBox = new HitBox(new Vector3(BehemothRig.HipR.X * s, -BehemothRig.PelvisHeight * 0.5f * s, 0f),
             new Vector3(65f * s, BehemothRig.PelvisHeight * 0.5f * s, 75f * s), true);
         return (origin, rot, [torsoBox, headBox, legLBox, legRBox]);
+    }
+
+    internal static float ClipWeight(BehemothView b) => b.ActionKind == Slam ? BehemothSlam.Weight(b.ActionU) : b.ActionKind == Palm ? BehemothPalm.Weight(b.ActionU) : 0f;
+
+    /// <summary>His pelvis in the slam and the palm: its height is the clip's over the ground, whatever his knees and dips were doing.</summary>
+    internal static Vector3 SlamPelvis(BehemothView b, Vector3 standing, Span<Quaternion> turns)
+    {
+        var shift = b.ActionKind == Palm ? BehemothPalm.Sample(b.ActionU, b.PalmLow, turns).Pelvis : BehemothSlam.Sample(b.ActionU, turns).Pelvis;
+        var at = new Vector3(b.Pos.X, b.SlamGround + (BehemothRig.PelvisHeight + shift.Y) * b.Scale, b.Pos.Z) + (LeftOf(b.Yaw) * shift.X + ForwardOf(b.Yaw) * shift.Z) * b.Scale;
+        return Vector3.Lerp(standing, at, ClipWeight(b));
     }
 
     /// <summary>Tests a projectile segment [a, b] against all live Behemoths' HitBox[] hulls.</summary>
@@ -965,12 +1403,348 @@ public sealed class Behemoths
             if (share <= 0f) continue;
             float dmg = damage * share;
             b.Hp = MathF.Max(0f, b.Hp - dmg);
+            EndFlourish(b, "hit");
+            Hurt(b, at, dmg);
+            Shed(b, at, note, fx);
             fx(at, 23);   // metallic armor impact sparks (no carbine gunshot)
             Counters.Add("behemoth.hit");
             note($"{what}: behemoth {b.Id} took {dmg:0} damage (hp {b.Hp:0}/{b.MaxHp:0})");
             if (b.Hp <= 0f)
-                Detonate(world, b, note, fx, blast);
+                Die(world, b, note, fx, blast);
         }
+    }
+
+    /// <summary>0.27.0 (user 2026-12-23: "Death collapse"): his health is gone. On his feet he goes down first and bursts where he lands; in the air, or in a
+    /// move that carries his whole body, he bursts at once (0.28.0: high in the air he crashes first). Either way he is out of the fight from this moment.</summary>
+    void Die(World world, Behemoth b, Action<string> note, Action<Vector3, byte> fx, Action<Vector3, float, float, string, byte> blast)
+    {
+        if (b.Altitude > 60f * b.Scale + 40f && !FullClip(b.ActionKind))
+        {
+            if (!_list.Remove(b)) return;
+            if (!b.Rider.IsNone) Dismount(world, b, note, eject: true);
+            StartCrash(b);
+            _dying.Add(b);
+            Counters.Add("behemoth.crash");
+            note($"behemoth {b.Id} is shot down");
+            return;
+        }
+        if (!OnGround(b) || b.Altitude > 2f || b.FlightBlend > 0.05f || b.TakeoffAge >= TakeoffIgnite || FullClip(b.ActionKind)) { Detonate(world, b, note, fx, blast); return; }
+        if (!_list.Remove(b)) return;
+        if (!b.Rider.IsNone) Dismount(world, b, note, eject: true);
+        b.ActionAge = Resting(b.ActionKind) ? FallKneeAt - 0.02f : 0f;   // from the ground he gets no further than his knee
+        b.ActionKind = Fall;
+        b.ActionFiredCount = 0;
+        b.Speed = b.Altitude = b.FlightBlend = 0f;
+        b.TakeoffAge = -1f;
+        b.Flying = b.Kneeling = b.HasGoal = b.PilotDrive = b.Autonomous = false;
+        b.HeadYaw = 0f;
+        PlantBoth(world, b);
+        _dying.Add(b);
+        Counters.Add("behemoth.fall");
+        note($"behemoth {b.Id} falls");
+    }
+
+    /// <summary>One tick of every fall: his knee and his chest come down with their weight, then he bursts.</summary>
+    void StepDying(World world, float dt, Action<string> note, Action<Vector3, byte> fx, Action<Vector3, float, float, string, byte> blast,
+        Action<Vector3, float, float, bool>? stumble)
+    {
+        for (int i = _dying.Count - 1; i >= 0; i--)
+        {
+            var b = _dying[i];
+            if (b.ActionKind == Crash)
+            {
+                b.ReelAge = MathF.Min(60f, b.ReelAge + dt);
+                StepCrash(world, b, dt, fx, stumble);
+                continue;
+            }
+            float was = b.ActionAge;
+            b.ActionAge = BehemothPace.Step(Fall, was, dt, b.Scale);
+            if (b.Skid > 0f)
+            {
+                // on his front, still sliding
+                b.ActionAge = MathF.Min(b.ActionAge, FallDuration);
+                b.Pos += b.CrashVel * (b.Skid * dt);
+                b.Pos.Y = GroundAt(world, b.Pos.X, b.Pos.Z, b.Pos.Y);
+                PlantBoth(world, b);
+                b.Skid *= MathF.Exp(-1.9f * dt);
+                b.Skid = b.Skid < 60f * b.Scale + 6f ? 0f : b.Skid;
+                if ((b.SkidDust -= dt) <= 0f)
+                {
+                    b.SkidDust = 0.2f;
+                    fx(b.Pos + ForwardOf(b.Yaw) * (420f * b.Scale), BehemothPace.StepFx(b.Scale));
+                }
+            }
+            b.SinceImpact += dt;
+            b.ReelAge = MathF.Min(60f, b.ReelAge + dt);
+            b.KneelBlend = MathF.Max(0f, b.KneelBlend - 2.5f * dt);
+            // he comes to lie along the ground in front of him, up or down a slope
+            var ahead = b.Pos + ForwardOf(b.Yaw) * (650f * b.Scale);
+            float rise = (GroundAt(world, ahead.X, ahead.Z, b.Pos.Y) - b.Pos.Y) / (650f * b.Scale), over = Math.Clamp((b.ActionAge - 2.2f) / (FallLandAt - 2.2f), 0f, 1f);
+            b.PitchTilt = -Math.Clamp(MathF.Atan(rise), -0.35f, 0.35f) * over * over;
+            b.Slope = Math.Clamp(rise, -0.4f, 0.4f) * over * over;
+            foreach (var (at, part, reach) in new[] { (FallKneeAt, 13, 220f), (FallLandAt, 1, 420f) })
+            {
+                if (was >= at || b.ActionAge < at) continue;
+                var spot = BuildParts(ToView(b))[part].Pos;
+                spot.Y = GroundAt(world, spot.X, spot.Z, b.Pos.Y);
+                fx(spot, BehemothPace.StepFx(b.Scale));
+                if (part == 1) fx(spot, 2);
+                stumble?.Invoke(spot, reach * b.Scale + 60f, part == 1 ? 1f : 0.6f, part == 1);
+            }
+            if (b.ActionAge >= FallBurstAt && b.Skid <= 0f) Detonate(world, b, note, fx, blast);
+        }
+    }
+
+    /// <summary>Where his feet hang in the air.</summary>
+    static void AirFeet(Behemoth b)
+    {
+        // Airborne hover pose: heroic asymmetric knee bend (Iron Giant hover hang — left knee bent slightly higher, right leg trailing)
+        float bob = MathF.Sin(b.FlightPhase * 2.1f) * 14f * b.Scale;
+        float legSway = MathF.Sin(b.FlightPhase * 1.6f) * 10f * b.Scale;
+        var legBase = b.Pos + new Vector3(0f, b.Altitude + bob + BehemothRig.PelvisHeight * b.Scale, 0f);
+        var tiltQ = Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.UnitY, b.Yaw) * Quaternion.CreateFromAxisAngle(Vector3.UnitX, b.PitchTilt));
+        float fullLeg = BehemothRig.ThighLen + BehemothRig.ShinLen;
+        b.Left.Planted = legBase + Vector3.Transform(new Vector3(BehemothRig.HipL.X * 1.05f, -fullLeg * 0.80f + legSway * 0.4f, 24f) * b.Scale, tiltQ);
+        b.Right.Planted = legBase + Vector3.Transform(new Vector3(BehemothRig.HipR.X * 1.05f, -fullLeg * 0.93f - legSway * 0.4f, -26f) * b.Scale, tiltQ);
+        b.Left.Swinging = b.Right.Swinging = false;
+    }
+
+    /// <summary>0.28.0: how dazed his walk is by the state he is in (0: whole, 1: he drags his right leg).</summary>
+    public static float Limp(float hp, float maxHp) => maxHp > 0f && float.IsFinite(hp) ? Math.Clamp((0.38f - hp / maxHp) / 0.16f, 0f, 1f) : 0f;
+
+    /// <summary>What lies over his stance now: a flinch before the look at his stump, that before his guard, that before his idle habits.</summary>
+    static (byte Move, float U, float W) Over(Behemoth b)
+    {
+        if (b.ActionKind != 0 || b.FlightBlend > 0.05f || b.TakeoffAge >= 0f) return default;
+        float pace = BehemothPace.Heavy(b.Scale) * 0.8f;
+        float U(byte move, float age) => age / (pace * BehemothMoves.Length((BehemothMoves.Move)move));
+        if (b.HitMove != 0 && U(b.HitMove, b.ReelAge) < 1f) return (b.HitMove, U(b.HitMove, b.ReelAge), 0.5f + 0.5f * Math.Clamp(b.ReelPower, 0f, 1f));
+        const byte stump = (byte)BehemothMoves.Move.Stump, shield = (byte)BehemothMoves.Move.Shield;
+        if (b.StumpAge >= 0f && U(stump, b.StumpAge) < 1f) return (stump, U(stump, b.StumpAge), 1f);
+        if (b.ShieldW > 0f) return (shield, U(shield, b.ShieldAge) % 1f, b.ShieldW * b.ShieldW * (3f - 2f * b.ShieldW));
+        return b.IdleMove != 0 && U(b.IdleMove, b.IdleAge) is < 1f and var u ? (b.IdleMove, u, 1f) : default;
+    }
+
+    /// <summary>The nearest fire to sit at (a building whose name says so).</summary>
+    static Vector3? FireNear(World world, Vector3 at, float reach)
+    {
+        Vector3? best = null;
+        float near = reach * reach;
+        foreach (var site in world.Buildings.All)
+        {
+            if (site.Destroyed || site.Carried is not null || !(IsFire(site.Name) || IsFire(site.Record)) || !AirMath.Ok(site.Position)) continue;
+            float d = Vector3.DistanceSquared(site.Position, at);
+            if (d < near) (near, best) = (d, site.Position);
+        }
+        return best;
+    }
+
+    public static bool IsFire(string? name) => name is not null && (name.Contains("campfire", StringComparison.OrdinalIgnoreCase) || name.Contains("camp fire", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("firepit", StringComparison.OrdinalIgnoreCase) || name.Contains("fire pit", StringComparison.OrdinalIgnoreCase) || name.Contains("bonfire", StringComparison.OrdinalIgnoreCase));
+
+    static bool Night(double hours) => hours % 24.0 is var h && (h >= 20.0 || h < 5.0);
+
+    /// <summary>0.28.0: everything he does of his own: flinch, guard, a look at the arm he lost, his idle habits, the people he watches, sitting down at a fire at night.</summary>
+    void StepLife(World world, Behemoth b, float dt, ref Vector3? lookAt)
+    {
+        b.Heat = MathF.Max(0f, b.Heat - 0.9f * dt);
+        if (b.Heat > 4f) b.ShieldFor = 2.2f;
+        b.ShieldFor = MathF.Max(0f, b.ShieldFor - dt);
+        bool guard = b.ShieldFor > 0f && b.ActionKind == 0 && OnGround(b) && b.KneelBlend < 0.3f;
+        if (guard && b.ShieldW <= 0f) { b.ShieldAge = 0f; Counters.Add("behemoth.shield"); }
+        b.ShieldW = Math.Clamp(b.ShieldW + (guard ? 3.2f : -1.6f) * dt, 0f, 1f);
+        b.ShieldAge += dt;
+        if (b.StumpAge < 60f && (b.StumpAge < 0f || b.ActionKind == 0)) b.StumpAge += dt;
+
+        bool rest = Resting(b.ActionKind), wanted = b.HasGoal || b.PilotDrive || b.Autonomous || b.Flying || b.Kneeling || !b.FollowTarget.IsNone || !b.PendingRider.IsNone || b.PendingDismount;
+        if (rest && (wanted || b.AutoSat && b.ActionKind == Sitting && world.GameHours % 24.0 is > 7.0 and < 19.0)) b.RiseSoon = true;
+        if (b.RiseSoon && b.ActionKind is Sitting or PowerOff && b.RiseSoon)
+        {
+            b.ActionKind = b.ActionKind == Sitting ? SitUp : WakeUp;
+            b.ActionAge = 0f;
+            Counters.Add(b.ActionKind == SitUp ? "behemoth.sit_up" : "behemoth.wake_up");
+        }
+        if (!rest) b.RiseSoon = false;
+        if (b.GoSit && (wanted || !OnGround(b) || b.ReelAge < 3f)) b.GoSit = false;
+        if (b.GoSit && b.ActionKind == 0 && b.KneelBlend < 0.03f && b.Speed < 2f && !b.Left.Swinging && !b.Right.Swinging
+            && MathF.Abs(BehemothMath.WrapAngle(MathF.Atan2(b.SitFace.X - b.Pos.X, b.SitFace.Z - b.Pos.Z) - b.Yaw)) < 0.08f)
+        {
+            b.GoSit = false;
+            b.ActionKind = SitDown;
+            b.ActionAge = 0f;
+            b.ActionFiredCount = 0;
+            Counters.Add("behemoth.sit_down");
+        }
+
+        // how the ground runs where he will lie or sit
+        if (rest)
+        {
+            var back = b.Pos - ForwardOf(b.Yaw) * (180f * b.Scale);
+            b.Slope = Math.Clamp((b.Pos.Y - GroundAt(world, back.X, back.Z, b.Pos.Y)) / (180f * b.Scale), -0.4f, 0.4f);
+        }
+        else b.Slope = 0f;
+
+        bool calm = b.ActionKind == 0 && OnGround(b) && b.KneelBlend < 0.05f && !b.Kneeling && b.Speed < 3f && !b.HasGoal && !b.PilotDrive && b.ReelAge > 6f && b.ShieldW <= 0f
+            && !b.GoSit && b.PendingRider.IsNone && !b.PendingDismount && !(b.Autonomous && b.HasAiLookAt);
+        // he watches whoever walks by
+        if (!calm && b.ActionKind != Sitting) b.Watching = false;
+        else if ((world.Tick + b.Id * 7) % 15 == 0)
+        {
+            b.Watching = false;
+            float near = 600f * b.Scale + 160f;
+            near *= near;
+            var table = world.Characters;
+            for (int s = 0; s < table.HighWater; s++)
+            {
+                if (!table.Next[s].Alive) continue;
+                var at = table.Next[s].Position;
+                float d = Vector3.DistanceSquared(at, b.Pos);
+                if (!(d < near) || !b.Rider.IsNone && b.Rider.Slot == s) continue;
+                if (MathF.Abs(BehemothMath.WrapAngle(MathF.Atan2(at.X - b.Pos.X, at.Z - b.Pos.Z) - b.Yaw)) > 1.5f) continue;
+                (near, b.WatchAt, b.Watching) = (d, at, true);
+            }
+        }
+        float down = 0f;
+        if (b.Watching && lookAt is null)
+        {
+            lookAt = b.WatchAt;
+            float flat = HorizontalDist(b.WatchAt, b.Pos);
+            down = Math.Clamp(MathF.Atan2(700f * b.Scale + b.Pos.Y - b.WatchAt.Y, MathF.Max(flat, 1f)), -0.2f, 0.6f) * (b.ActionKind == Sitting ? 0.3f : 1f);
+        }
+        b.HeadPitch += (down - b.HeadPitch) * MathF.Min(1f, 2.5f * dt);
+
+        if (!calm)
+        {
+            b.CalmAge = 0f;
+            b.IdleMove = 0;
+            b.IdleWait = 3.5f;
+            return;
+        }
+        b.CalmAge += dt;
+        if (b.IdleMove != 0)
+        {
+            b.IdleAge += dt;
+            if (b.IdleAge >= BehemothPace.Heavy(b.Scale) * 0.8f * BehemothMoves.Length((BehemothMoves.Move)b.IdleMove)) b.IdleMove = 0;
+        }
+        else if ((b.IdleWait -= dt) <= 0f)
+        {
+            uint n = (uint)(b.Id * 2654435761u) ^ (uint)(++b.IdleCount * 0x9E3779B9u);
+            n ^= n >> 15; n *= 0x85EBCA6Bu; n ^= n >> 13;
+            // never the same twice running; with someone on his shoulder he keeps his back straight
+            b.IdleMove = (byte)(!b.Rider.IsNone ? BehemothMoves.Move.IdleLook : BehemothMoves.Move.IdleLook + (int)((b.IdleCount * 3 + (n & 1) * 2) % 4));
+            b.IdleAge = 0f;
+            b.IdleWait = 2.5f + n % 50 * 0.1f;
+            Counters.Add("behemoth.idle");
+        }
+        if (b.CalmAge > 45f && b.IdleMove == 0 && b.Rider.IsNone && b.Team == 0 && b.FollowTarget.IsNone && world.Tick % 30 == 0 && Night(world.GameHours)
+            && FireNear(world, b.Pos, 900f * b.Scale + 250f) is { } fire && HorizontalDist(fire, b.Pos) > 400f * b.Scale + 15f)
+        {
+            b.GoSit = b.AutoSat = true;
+            b.SitFace = fire;
+        }
+    }
+
+    /// <summary>0.28.0: hit in the air: his jets fail and he comes down.</summary>
+    void StartCrash(Behemoth b)
+    {
+        b.ActionKind = Crash;
+        b.ActionAge = 0f;
+        b.TakeoffAge = -1f;
+        b.CrashVel = ForwardOf(b.Yaw) * MathF.Min(MathF.Abs(b.Speed), 700f) + b.ReelDir * (b.ReelAge < 0.5f ? 260f * b.Scale : 0f);
+        b.DropSpeed = b.Skid = b.SkidDust = 0f;
+        b.Flying = b.Boost = b.Kneeling = b.HasGoal = b.PilotDrive = b.Autonomous = false;
+        b.HeadYaw = b.AscentPose = b.DescentPose = 0f;
+    }
+
+    /// <summary>One tick of the way down; true when he has hit the ground.</summary>
+    bool StepCrash(World world, Behemoth b, float dt, Action<Vector3, byte> fx, Action<Vector3, float, float, bool>? stumble)
+    {
+        float slow = BehemothPace.Heavy(b.Scale) / BehemothPace.Base, end = BehemothMoves.Length(BehemothMoves.Move.Crash);
+        b.ActionAge += dt / slow;
+        if (b.ActionAge >= end) b.ActionAge = 1.8f;                       // he rolls on until there is ground
+        b.PitchTilt *= MathF.Max(0f, 1f - 4f * dt);
+        b.FlightPhase += dt;
+        b.Yaw = BehemothMath.WrapAngle(b.Yaw + ((b.Id & 1) == 0 ? 1.7f : -1.7f) / slow * Math.Clamp(b.ActionAge / 0.8f, 0f, 1f) * dt);
+        float height = b.Pos.Y + b.Altitude;
+        b.Pos.X += b.CrashVel.X * dt;
+        b.Pos.Z += b.CrashVel.Z * dt;
+        b.Pos.Y = GroundAt(world, b.Pos.X, b.Pos.Z, b.Pos.Y);
+        b.DropSpeed = MathF.Min(b.DropSpeed + 2f * BehemothPace.Gravity * dt, 1400f);
+        b.Altitude = MathF.Max(0f, height - b.DropSpeed * dt - b.Pos.Y);
+        b.FlightBlend = Math.Clamp(b.Altitude / 35f, 0f, 1f);
+        if ((b.SkidDust -= dt) <= 0f)
+        {
+            b.SkidDust = 0.16f;
+            fx(b.Pos + new Vector3(0f, b.Altitude + 500f * b.Scale, 0f), 23);
+        }
+        AirFeet(b);
+        if (b.Altitude > 0f) return false;
+        b.ActionKind = Fall;
+        b.ActionAge = FallLandAt;
+        b.Skid = MathF.Min(b.CrashVel.Length() * 0.7f + 220f * b.Scale, 420f);
+        b.CrashVel = b.CrashVel.LengthSquared() > 1f ? Vector3.Normalize(b.CrashVel) : ForwardOf(b.Yaw);
+        b.SkidDust = 0f;
+        b.SinceImpact = 0f;
+        PlantBoth(world, b);
+        var spot = b.Pos + ForwardOf(b.Yaw) * (480f * b.Scale);
+        spot.Y = GroundAt(world, spot.X, spot.Z, b.Pos.Y);
+        fx(spot, BehemothPace.StepFx(b.Scale));
+        fx(spot, 2);
+        stumble?.Invoke(spot, 520f * b.Scale + 90f, 1f, true);
+        Counters.Add("behemoth.crash_landed");
+        return true;
+    }
+
+    static void PlantBoth(World world, Behemoth b)
+    {
+        foreach (var f in new[] { b.Left, b.Right })
+        {
+            f.Planted = StandingAnkle(world, b.Pos, b.Yaw, b.Scale, ReferenceEquals(f, b.Left));
+            f.PlantedYaw = b.Yaw;
+            f.Swinging = false;
+        }
+    }
+
+    /// <summary>0.22.0: a big hit throws his body away from where it came, shoves him back a step, and the hardest put him on a knee.</summary>
+    /// <summary>0.23.0 (user 2026-12-23: "Stobe should modularly start to lose parts... left particularly since he right hand holds the sword"):
+    /// as his health falls past three marks his left hand, forearm and upper arm break off, each a tumbling piece thrown away from the blow.</summary>
+    void Shed(Behemoth b, Vector3 from, Action<string> note, Action<Vector3, byte> fx)
+    {
+        byte want = BehemothPace.ArmLost(b.Hp, b.MaxHp);
+        if (b.Hp <= 0f || want <= b.Lost) return;
+        var parts = BuildParts(ToView(b));
+        while (b.Lost < want)
+        {
+            b.Lost++;
+            int i = 6 - b.Lost;   // 5 hand, 4 forearm, 3 upper arm
+            var (mesh, at, rot, box) = parts[i];
+            if (_debris.Count >= MaxDebris) _debris.RemoveAt(0);
+            var (vel, spin) = BehemothMath.DebrisImpulse(at, from, 50f + 70f * b.Scale, i);
+            _debris.Add(new Debris { Guns = b.ArmGuns, Id = ++_nextDebrisId, Mesh = mesh, Pos = at, Vel = vel, Spin = spin, Rot = rot, Scale = b.Scale,
+                Radius = MathF.Max(4f, MathF.Min(box.Size.X, MathF.Min(box.Size.Y, box.Size.Z)) * 0.45f * b.Scale) });
+            fx(at, 23);
+            fx(at, 13);
+            Counters.Add("behemoth.shed");
+            b.StumpAge = -1.2f;   // 0.28.0: once the blow is over he looks at it
+            note($"behemoth {b.Id} loses his left {(b.Lost == 1 ? "hand" : b.Lost == 2 ? "forearm" : "arm")} (hp {b.Hp:0}/{b.MaxHp:0})");
+        }
+    }
+
+    void Hurt(Behemoth b, Vector3 from, float damage)
+    {
+        float power = BehemothPace.Reel(damage, b.MaxHp);
+        b.Heat = MathF.Min(9f, b.Heat + 1f + MathF.Min(2f, damage / MathF.Max(1f, b.MaxHp) * 20f));
+        b.RiseSoon |= Resting(b.ActionKind);
+        if (power <= 0f || power < b.ReelPower * BehemothPace.Reeling(b.ReelAge, b.Scale)) return;
+        var away = new Vector3(b.Pos.X - from.X, 0f, b.Pos.Z - from.Z);
+        b.ReelDir = away.LengthSquared() > 1f && AirMath.Ok(away) ? Vector3.Normalize(away) : -ForwardOf(b.Yaw);
+        b.ReelPower = power;
+        b.ReelAge = 0f;
+        float ahead = Vector3.Dot(b.ReelDir, ForwardOf(b.Yaw)), aside = Vector3.Dot(b.ReelDir, LeftOf(b.Yaw));
+        b.HitMove = (byte)(MathF.Abs(ahead) >= MathF.Abs(aside) ? ahead < 0f ? BehemothMoves.Move.HitBack : BehemothMoves.Move.HitFront
+            : aside > 0f ? BehemothMoves.Move.HitLeft : BehemothMoves.Move.HitRight);
+        if (_immuneBehemothId != 0 && b.GrudgeWait <= 0f && !b.Autonomous && _list.Find(x => x.Id == _immuneBehemothId) is { Answering: false }) b.Grudge = _immuneBehemothId;
+        Counters.Add(power >= 0.9f ? "behemoth.reel_knee" : "behemoth.reel");
     }
 
     /// <summary>Tests a direct bullet/gun ray [a, b] (e.g. Scrap Carbine) against all live Behemoths; sparks, deals damage, and detonates at 0 HP.</summary>
@@ -982,11 +1756,14 @@ public sealed class Behemoths
         var bh = _list.Find(x => x.Id == hit.Id);
         if (bh is null) return false;
         bh.Hp = MathF.Max(0f, bh.Hp - damage);
+        EndFlourish(bh, "hit");
+        Hurt(bh, a, damage);
+        Shed(bh, a, note, fx);
         fx(hit.At, 23);
         Counters.Add("behemoth.hit_direct");
         note($"{what}: direct hit on behemoth {bh.Id} for {damage:0} damage (hp {bh.Hp:0}/{bh.MaxHp:0})");
         if (bh.Hp <= 0f)
-            Detonate(world, bh, note, fx, blast);
+            Die(world, bh, note, fx, blast);
         return true;
     }
 
@@ -1099,7 +1876,9 @@ public sealed class Behemoths
             }
 
             // Smooth kneel blend (only on the ground)
-            float targetKneel = b.Kneeling && b.Altitude < 2f ? 1f : 0f;
+            b.ReelAge = MathF.Min(60f, b.ReelAge + dt);
+            bool downed = b.ReelPower >= 0.9f && b.ReelAge < BehemothPace.KneeTime(b.Scale) && b.ActionKind == 0;
+            float targetKneel = (b.Kneeling || downed) && b.Altitude < 2f ? 1f : 0f;
             float kneelStep = 0.7f * dt;
             b.KneelBlend = b.KneelBlend < targetKneel ? MathF.Min(targetKneel, b.KneelBlend + kneelStep) : MathF.Max(targetKneel, b.KneelBlend - kneelStep);
 
@@ -1166,19 +1945,28 @@ public sealed class Behemoths
             }
 
             // Autonomous Combat & Kaiju Duel AI (runs whenever Autonomous is ON and player is not actively driving)
-            if (b.Autonomous && !b.PilotDrive && b.PendingRider.IsNone && !b.PendingDismount)
+            if (b.Autonomous && !Resting(b.ActionKind) && !b.PilotDrive && b.PendingRider.IsNone && !b.PendingDismount)
                 StepAutonomy(world, b, dt, fx, isEnemy);
             if (b.HasAiLookAt && lookAt is null)
                 lookAt = b.AiLookAt;
+            StepLife(world, b, dt, ref lookAt);
 
             // Stomp / Sweep / Palm-Fire / Long-Range Ballistic Strike action progression
             if (b.ActionKind != 0)
             {
-                b.ActionAge += dt;
-                float dur = b.ActionKind == 1 ? StompDuration : b.ActionKind == 2 ? SweepDuration : b.ActionKind == 3 ? PalmFireDuration
+                b.ActionAge = BehemothPace.Step(b.ActionKind, b.ActionAge, dt, b.Scale);   // 0.22.0: the bigger he is, the slower
+                if (b.ActionKind is SitDown or PowerDown && b.ActionFiredCount == 0 && b.ActionAge >= (b.ActionKind == SitDown ? SatAt : DroppedAt))
+                {
+                    b.ActionFiredCount = 1;
+                    var seat = b.Pos - ForwardOf(b.Yaw) * (180f * b.Scale);
+                    seat.Y = GroundAt(world, seat.X, seat.Z, b.Pos.Y);
+                    fx(seat, BehemothPace.StepFx(b.Scale));
+                }
+                float dur = Resting(b.ActionKind) ? BehemothMoves.Length(RestMove(b.ActionKind)) : b.ActionKind == 1 ? StompDuration : b.ActionKind == 2 ? SweepDuration : b.ActionKind == 3 ? PalmFireDuration
                           : b.ActionKind == 4 ? StrikeDuration : b.ActionKind == 5 ? LaserDuration
                           : b.ActionKind == 6 ? ArmFieldDuration : b.ActionKind == 7 ? ArmFlakDuration
-                          : b.ActionKind == 8 ? RoarDuration : LandDuration;
+                          : b.ActionKind == 8 ? RoarDuration : b.ActionKind == Flourish ? BehemothFlourish.Duration : b.ActionKind == Slam ? BehemothSlam.Duration : b.ActionKind == Palm ? BehemothPalm.Duration : LandDuration;
+                if (b.ActionKind == Palm) StepPalm(world, b, dt, ratio, fx, blast, crush, stumble);
                 if (b.ActionKind == 1 && b.ActionFiredCount == 0 && b.ActionAge >= 0.85f)
                 {
                     b.ActionFiredCount = 1;
@@ -1192,12 +1980,39 @@ public sealed class Behemoths
                         crush?.Invoke(footAt, 180f * b.Scale + 80f, 800f * MathF.Max(1f, ratio), $"behemoth {b.Id} stomp");
                     }
                     finally { _immuneBehemothId = 0; _exemptRider = CharacterId.None; }
+                    fx(footAt, BehemothPace.StepFx(b.Scale));
                     Counters.Add("behemoth.stomp");
+                }
+                else if (b.ActionKind == Slam && b.ActionFiredCount == 0 && b.ActionAge >= BehemothSlam.LandU * BehemothSlam.Duration)
+                {
+                    b.ActionFiredCount = 1;
+                    var hitAt = SlamHit(ToView(b));
+                    _immuneBehemothId = b.Id;
+                    _exemptRider = b.Rider;
+                    try
+                    {
+                        blast(hitAt, SlamRadius(b.Scale), SlamDamage * MathF.Max(1f, ratio) * (b.Lost >= 1 ? 0.75f : 1f), $"behemoth {b.Id} ground slam", SlamFx);   // one hand on the hilt: a quarter weaker
+                        crush?.Invoke(hitAt, 240f * b.Scale + 60f, 900f * MathF.Max(1f, ratio), $"behemoth {b.Id} ground slam");
+                    }
+                    finally { _immuneBehemothId = 0; _exemptRider = CharacterId.None; }
+                    b.SinceImpact = 0f;
+                    fx(new Vector3(b.Pos.X, b.SlamHitY, b.Pos.Z), BehemothPace.StepFx(b.Scale));   // both feet
+                    fx(hitAt, BehemothPace.StepFx(b.Scale));                                       // and the blade
+                    Counters.Add("behemoth.slam_hit");
+                }
+                else if (b.ActionKind == Slam && b.ActionFiredCount == 1 && b.ActionAge >= BehemothSlam.StepU * BehemothSlam.Duration)
+                {
+                    b.ActionFiredCount = 2;      // he steps back into his stance: his weight comes down again
+                    b.SinceImpact = 0f;
+                    var foot = b.Right.Planted;
+                    fx(foot with { Y = foot.Y - BehemothRig.AnkleHeight * b.Scale }, BehemothPace.StepFx(b.Scale));
+                    Counters.Add("behemoth.slam_step");
                 }
                 else if (b.ActionKind == 2 && b.ActionFiredCount == 0 && b.ActionAge >= 0.72f)
                 {
                     b.ActionFiredCount = 1;
                     var sweepAt = b.Pos + ForwardOf(b.Yaw) * (135f * b.Scale + 25f) + new Vector3(0f, 35f * b.Scale, 0f);
+                    if (b.Answering) sweepAt = b.Pos + (ForwardOf(b.Yaw) * 400f + new Vector3(0f, 620f, 0f)) * b.Scale;   // at another Stobe's chest
                     _immuneBehemothId = b.Id;
                     _exemptRider = b.Rider;
                     try
@@ -1208,7 +2023,14 @@ public sealed class Behemoths
                     finally { _immuneBehemothId = 0; _exemptRider = CharacterId.None; }
                     Counters.Add("behemoth.sweep");
                 }
-                else if (b.ActionKind == 3 && b.ActionFiredCount < PalmSalvoCount && b.ActionAge >= 0.35f + b.ActionFiredCount * 0.22f)
+                else if (b.ActionKind == 3 && b.WpShot && b.ActionFiredCount == 0 && b.ActionAge >= 0.45f)
+                {
+                    b.ActionFiredCount = PalmSalvoCount;   // one shell, no rockets after it
+                    b.WpShot = false;
+                    var palm = BuildParts(ToView(b))[8].Pos;
+                    if (b.HasFireAim) WpShots.Add((palm, b.FireAim));
+                }
+                else if (b.ActionKind == 3 && !b.WpShot && b.ActionFiredCount < PalmSalvoCount && b.ActionAge >= 0.35f + b.ActionFiredCount * 0.22f)
                 {
                     // Iron Man Palm Rocket! When airborne, rains downward from the sky onto targets below!
                     var parts = BuildParts(ToView(b));
@@ -1220,6 +2042,7 @@ public sealed class Behemoths
                     float spreadYaw = (b.ActionFiredCount - 1) * 0.06f;
                     var launchDir = Vector3.Transform(aimDir, Quaternion.CreateFromAxisAngle(Vector3.UnitY, spreadYaw));
                     int shooter = !b.Rider.IsNone && world.Characters.TryResolveNext(b.Rider, out int rs) ? rs : -1;
+                    RocketScale = b.Scale;
                     fireRocket(palmPos + launchDir * (30f * b.Scale), launchDir * GunSpec.Rocket.Shell.Speed, shooter);
                     b.ActionFiredCount++;
                     Counters.Add("behemoth.palm_rocket");
@@ -1257,12 +2080,12 @@ public sealed class Behemoths
                         Counters.Add("behemoth.laser_tick");
                     }
                 }
-                else if (b.ActionKind == 6 && b.ActionFiredCount == 0 && b.ActionAge >= 0.34f && fireField is not null)
+                else if (b.ActionKind == 6 && b.ActionFiredCount == 0 && b.ActionAge >= ArmFieldAt && fireField is not null)
                 {
-                    // Left-arm kitbashed Field Gun: live high-velocity artillery shell straight from the forearm barrel!
+                    // Left-arm kitbashed Field Gun: live high-velocity artillery shell straight from the cannon on his forearm
                     var parts = BuildParts(ToView(b));
-                    var outL = Vector3.Normalize(Vector3.Transform(new Vector3(0.892f, 0.45f, 0f), parts[4].Rot));
-                    var muzzle = parts[5].Pos + outL * (34f * b.Scale);
+                    var (muzzle, along) = StobeCannon.Muzzle(parts[4].Pos, parts[4].Rot, parts[5].Pos, true, b.Scale);
+                    if (b.HasFireAim && Vector3.Dot(b.FireAim - muzzle, along) < 60f * b.Scale) muzzle = parts[5].Pos;   // too near for the long barrel: from the wrist
                     float spd = GunSpec.Field.Shell.Speed;
                     Vector3 aimDir;
                     if (b.HasFireAim)
@@ -1284,12 +2107,12 @@ public sealed class Behemoths
                     b.ActionFiredCount = 1;
                     Counters.Add("behemoth.arm_field_shot");
                 }
-                else if (b.ActionKind == 7 && b.ActionFiredCount < ArmFlakBurstCount && b.ActionAge >= 0.28f + b.ActionFiredCount * 0.14f && fireFlak is not null)
+                else if (b.ActionKind == 7 && b.ActionFiredCount < ArmFlakBurstCount && b.ActionAge >= ArmFlakAt + b.ActionFiredCount * ArmFlakGap && fireFlak is not null)
                 {
-                    // Right-arm kitbashed Flak Gun: rapid 5-round AA burst straight from the twin forearm barrels!
+                    // Right-arm kitbashed Flak Gun: rapid 5-round AA burst from the cannon on his other forearm
                     var parts = BuildParts(ToView(b));
-                    var outR = Vector3.Normalize(Vector3.Transform(new Vector3(-0.892f, 0.45f, 0f), parts[7].Rot));
-                    var muzzle = parts[8].Pos + outR * (56f * b.Scale);
+                    var (muzzle, along) = StobeCannon.Muzzle(parts[7].Pos, parts[7].Rot, parts[8].Pos, false, b.Scale);
+                    if (b.HasFireAim && Vector3.Dot(b.FireAim - muzzle, along) < 60f * b.Scale) muzzle = parts[8].Pos;   // too near for the long barrel: from the wrist
                     float spd = ShellSpec.Flak.Speed;
                     Vector3 aimDir;
                     if (b.HasFireAim)
@@ -1314,7 +2137,7 @@ public sealed class Behemoths
                 }
                 if (b.ActionAge >= dur)
                 {
-                    b.ActionKind = 0;
+                    b.ActionKind = b.ActionKind switch { SitDown or Sitting => Sitting, PowerDown or PowerOff => PowerOff, _ => (byte)0 };
                     b.ActionAge = 0f;
                     b.ActionFiredCount = 0;
                 }
@@ -1322,10 +2145,47 @@ public sealed class Behemoths
 
             // Fast jet flight cruise (5.2x walk speed) and Supersonic Afterburner Turbo (11x walk speed)!
             float flightMult = b.Boost ? 10.0f : 4.2f;
-            float maxSpeed = BehemothMath.BaseWalkSpeed * MathF.Sqrt(ratio) * (1f + flightMult * b.FlightBlend);
+            float maxSpeed = BehemothMath.BaseWalkSpeed * (1f - 0.28f * Limp(b.Hp, b.MaxHp) * (1f - b.FlightBlend)) * MathF.Sqrt(ratio) * (1f + (flightMult * 1.5f + 0.5f) * b.FlightBlend);
             float targetYaw = b.Yaw, targetSpeed = 0f;
+            bool reeling = b.ReelPower * BehemothPace.Reeling(b.ReelAge, b.Scale) > 0.25f;
+            if (b.ActionKind == 0 && OnGround(b))
+                b.Pos += b.ReelDir * (150f * b.Scale * b.ReelPower * BehemothPace.Shove(b.ReelAge, b.Scale) * dt);
 
-            if (b.PilotDrive && b.KneelBlend < 0.1f && b.ActionKind == 0)
+            // hit hard with no orders of his own, he turns to whoever did it, and gives another Stobe one blow back
+            bool idle = b.ActionKind == 0 && OnGround(b) && !b.Autonomous && !b.HasGoal && !b.PilotDrive && b.Rider.IsNone && !b.Kneeling && b.FollowTarget.IsNone;
+            b.GrudgeWait = MathF.Max(0f, b.GrudgeWait - dt);
+            if (b.ActionKind == 0) b.Answering = false;
+            if (reeling) { }                 // he only keeps his feet
+            else if (b.GoSit) targetYaw = MathF.Atan2(b.SitFace.X - b.Pos.X, b.SitFace.Z - b.Pos.Z);
+            else if (idle && b.ReelPower > 0f && b.ReelAge < 25f)
+            {
+                var foe = b.Grudge != 0 ? _list.Find(x => x.Id == b.Grudge) : null;
+                targetYaw = foe is null ? MathF.Atan2(-b.ReelDir.X, -b.ReelDir.Z) : MathF.Atan2(foe.Pos.X - b.Pos.X, foe.Pos.Z - b.Pos.Z);
+                if (foe is not null && b.KneelBlend < 0.05f && MathF.Abs(BehemothMath.WrapAngle(targetYaw - b.Yaw)) < 0.2f && foe.ActionKind == 0)
+                {
+                    b.Grudge = 0;
+                    b.GrudgeWait = 20f;
+                    if (HorizontalDist(foe.Pos, b.Pos) < 420f * (b.Scale + foe.Scale))
+                    {
+                        b.ActionKind = 2;
+                        b.ActionAge = 0f;
+                        b.ActionFiredCount = 0;
+                        b.Answering = true;
+                        b.AnswerAt = foe.Id;
+                        Counters.Add("behemoth.answer");
+                        note($"behemoth {b.Id} strikes back at behemoth {foe.Id}");
+                    }
+                }
+            }
+            else if (idle) b.Grudge = 0;
+            if (b.Answering && b.ActionKind == 2 && b.ActionAge < 0.72f && b.AnswerAt != 0 && _list.Find(x => x.Id == b.AnswerAt) is { } close)
+            {
+                // he steps in as he swings
+                float left = (0.72f - b.ActionAge) * BehemothPace.Heavy(b.Scale), gap = HorizontalDist(close.Pos, b.Pos) - 285f * (b.Scale + close.Scale);
+                if (gap > 0f) b.Pos += ForwardOf(b.Yaw) * MathF.Min(gap, gap / MathF.Max(left, dt) * dt);
+            }
+            if (reeling || idle) { }
+            else if (b.PilotDrive && b.KneelBlend < 0.1f && b.ActionKind == 0)
             {
                 targetYaw = BehemothMath.WrapAngle(b.Yaw + b.DriveTurn * 0.6f);
                 targetSpeed = MathF.Max(0f, b.DriveForward) * maxSpeed;
@@ -1405,7 +2265,7 @@ public sealed class Behemoths
             float legLen = (BehemothRig.ThighLen + BehemothRig.ShinLen) * b.Scale;
             float strideLen = legLen * 0.58f;
             float stepHeight = legLen * 0.20f;
-            float swingDuration = Math.Clamp(0.45f * MathF.Sqrt(ratio), 0.35f, 1.15f);
+            float swingDuration = BehemothPace.Swing(b.Scale);
             b.SinceImpact += dt;
 
             if (lookAt is { } lp)
@@ -1428,15 +2288,7 @@ public sealed class Behemoths
 
             if (b.FlightBlend > 0.05f)
             {
-                // Airborne hover pose: heroic asymmetric knee bend (Iron Giant hover hang — left knee bent slightly higher, right leg trailing)
-                float bob = MathF.Sin(b.FlightPhase * 2.1f) * 14f * b.Scale;
-                float legSway = MathF.Sin(b.FlightPhase * 1.6f) * 10f * b.Scale;
-                var legBase = b.Pos + new Vector3(0f, b.Altitude + bob + BehemothRig.PelvisHeight * b.Scale, 0f);
-                var tiltQ = Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.UnitY, b.Yaw) * Quaternion.CreateFromAxisAngle(Vector3.UnitX, b.PitchTilt));
-                float fullLeg = BehemothRig.ThighLen + BehemothRig.ShinLen;
-                b.Left.Planted = legBase + Vector3.Transform(new Vector3(BehemothRig.HipL.X * 1.05f, -fullLeg * 0.80f + legSway * 0.4f, 24f) * b.Scale, tiltQ);
-                b.Right.Planted = legBase + Vector3.Transform(new Vector3(BehemothRig.HipR.X * 1.05f, -fullLeg * 0.93f - legSway * 0.4f, -26f) * b.Scale, tiltQ);
-                b.Left.Swinging = b.Right.Swinging = false;
+                AirFeet(b);
             }
             else
             {
@@ -1454,7 +2306,7 @@ public sealed class Behemoths
                 float stepDur = pivoting ? swingDuration * 0.68f : swingDuration;
                 float stepLift = pivoting ? stepHeight * 0.65f : stepHeight;
 
-                if (!b.Left.Swinging && !b.Right.Swinging && b.ActionKind == 0)
+                if (!b.Left.Swinging && !b.Right.Swinging && (b.ActionKind == 0 || b.Answering || b.ActionKind == Palm && b.ActionAge < PalmFeetU * BehemothPalm.Duration - 0.3f))
                 {
                     bool needL = distL > triggerDist || yawErrL > 0.38f;
                     bool needR = distR > triggerDist || yawErrR > 0.38f;
@@ -1477,6 +2329,8 @@ public sealed class Behemoths
 
                 StepFoot(b, b.Left, stepDur, stepLift, dt, fx, blast, ratio, stumble);
                 StepFoot(b, b.Right, stepDur, stepLift, dt, fx, blast, ratio, stumble);
+                if (b.ActionKind == Slam) SlamFeet(world, b);
+                else if (b.ActionKind == Palm) PalmFeet(world, b);
             }
 
             // Update shoulder seat & CarrierFloor AFTER movement so the rider stays locked with zero 1-tick lag
@@ -1497,6 +2351,8 @@ public sealed class Behemoths
         // Every ~2 s, nearby Holy Nation NPCs freak out at Stobe like a giant Skeleton / agent of Narko (and wastelanders react in awe/terror!)
         if (_list.Count > 0 && world.Tick % 60 == 0)
             ReactNpcPanic(world);
+
+        StepDying(world, dt, note, fx, blast, stumble);
 
         // Step tumbling breakup debris
         for (int i = _debris.Count - 1; i >= 0; i--)
@@ -1548,6 +2404,7 @@ public sealed class Behemoths
                 stumble?.Invoke(footAt, 180f * b.Scale + 85f, 0.55f, false);
             }
             finally { _immuneBehemothId = 0; _exemptRider = CharacterId.None; }
+            fx(footAt, BehemothPace.StepFx(b.Scale));
             Counters.Add("behemoth.step");
         }
     }
@@ -1564,6 +2421,8 @@ public sealed class Behemoths
         if (b.AiAttackCooldown > 0f) b.AiAttackCooldown = MathF.Max(0f, b.AiAttackCooldown - dt);
         if (b.AiLaserCooldown > 0f) b.AiLaserCooldown = MathF.Max(0f, b.AiLaserCooldown - dt);
         if (b.AiLeapCooldown > 0f) b.AiLeapCooldown = MathF.Max(0f, b.AiLeapCooldown - dt);
+        if (b.AiSlamCooldown > 0f) b.AiSlamCooldown = MathF.Max(0f, b.AiSlamCooldown - dt);
+        if (b.AiPalmCooldown > 0f) b.AiPalmCooldown = MathF.Max(0f, b.AiPalmCooldown - dt);
         if (b.AiRoarCooldown > 0f) b.AiRoarCooldown = MathF.Max(0f, b.AiRoarCooldown - dt);
         if (b.AiStrafeTimer > 0f) b.AiStrafeTimer -= dt;
         if (b.AiStrafeTimer <= 0f)
@@ -1781,6 +2640,7 @@ public sealed class Behemoths
             b.Boost = false;
         }
 
+        EndFlourish(b, "threat");   // he has something to fight: no showing off
         // Wait for current action animation to finish before queuing the next move
         if (b.ActionKind != 0) return;
 
@@ -1835,11 +2695,30 @@ public sealed class Behemoths
 
             if (dist <= meleeReach && b.Altitude < 15f && !targetIsAir)
             {
+                // 0.20.0: the ground slam, for a crowd at his feet or now and then for a rival
+                if (b.AiSlamCooldown <= 0f && OnGround(b) && (targetIsBehemoth ? NextAi01(ref b.AiRng) < 0.35f : SlamPays(world, b, isEnemy)))
+                {
+                    b.AiSlamCooldown = 16f + NextAi01(ref b.AiRng) * 8f;
+                    b.AiAttackCooldown = BehemothPace.Length(Slam, BehemothSlam.Duration, b.Scale) + 0.6f;
+                    StartSlam(world, b);
+                    Counters.Add("behemoth.ai_slam");
+                    return;
+                }
                 // Close-quarters kaiju brawl: alternate colossal Sweep and Stomp!
                 bool doSweep = NextAi01(ref b.AiRng) < 0.55f;
                 b.ActionKind = doSweep ? (byte)2 : (byte)1;
-                b.AiAttackCooldown = (doSweep ? SweepDuration : StompDuration) + 0.55f + NextAi01(ref b.AiRng) * 0.65f;
+                b.AiAttackCooldown = (doSweep ? SweepDuration : StompDuration) * BehemothPace.Heavy(b.Scale) + 0.55f + NextAi01(ref b.AiRng) * 0.65f;
                 Counters.Add(doSweep ? "behemoth.ai_sweep" : "behemoth.ai_stomp");
+                return;
+            }
+
+            // 0.21.0: the lightning palm, now and then at what stands a dash away
+            if (b.AiPalmCooldown <= 0f && OnGround(b) && !targetIsAir && !targetIsBuilding && dist > 900f * b.Scale && dist < 0.95f * PalmRunMax * b.Scale && NextAi01(ref b.AiRng) < 0.4f)
+            {
+                b.AiPalmCooldown = 22f + NextAi01(ref b.AiRng) * 12f;
+                b.AiAttackCooldown = BehemothPace.Length(Palm, BehemothPalm.Duration, b.Scale) + 0.6f;
+                StartPalm(world, b, targetPos);
+                Counters.Add("behemoth.ai_palm");
                 return;
             }
 
@@ -1859,7 +2738,7 @@ public sealed class Behemoths
                 }
 
                 float roll = NextAi01(ref b.AiRng);
-                if (b.ArmGuns && roll < 0.36f)
+                if (b.ArmGuns && b.Lost < 2 && roll < 0.36f)
                 {
                     b.ActionKind = 6;   // Left-arm Field Gun artillery shell
                     b.AiAttackCooldown = ArmFieldDuration + 0.85f + NextAi01(ref b.AiRng) * 0.75f;
@@ -1874,6 +2753,7 @@ public sealed class Behemoths
                     return;
                 }
                 b.ActionKind = 3;       // Palm Rocket 3-round salvo
+                b.WpShot = false;
                 b.AiAttackCooldown = PalmFireDuration + 1.15f + NextAi01(ref b.AiRng) * 0.85f;
                 Counters.Add("behemoth.ai_rockets");
                 return;
@@ -1979,25 +2859,16 @@ public sealed class Behemoths
 
     static float HorizontalDist(Vector3 a, Vector3 b) => new Vector2(a.X - b.X, a.Z - b.Z).Length();
 
-    static Vector3 FootNow(Behemoth b, FootState f, bool isRight)
+    static Vector3 FootNow(Behemoth b, FootState f)
     {
-        var p = !f.Swinging ? f.Planted : BehemothMath.StepArc(f.SwingFrom, f.SwingTo, f.SwingU, (BehemothRig.ThighLen + BehemothRig.ShinLen) * b.Scale * 0.20f);
-        // Raise right foot dramatically during Stomp!
-        if (isRight && b.ActionKind == 1)
-        {
-            float u = Math.Clamp(b.ActionAge / StompDuration, 0f, 1f);
-            float lift = u < 0.55f ? MathF.Sin((u / 0.55f) * MathF.PI * 0.5f)
-                       : u < 0.62f ? 1f - (u - 0.55f) / 0.07f
-                       : 0f;
-            p.Y += lift * 180f * b.Scale;
-        }
-        return p;
+        return !f.Swinging ? f.Planted : BehemothMath.StepArc(f.SwingFrom, f.SwingTo, f.SwingU,
+            (BehemothRig.ThighLen + BehemothRig.ShinLen) * b.Scale * 0.20f * (ReferenceEquals(f, b.Right) ? 1f - 0.7f * Limp(b.Hp, b.MaxHp) : 1f));
     }
 
     static BehemothView ToView(Behemoth b)
     {
         float dipDepth = 22f * b.Scale;
-        float dip = BehemothMath.PelvisDip(b.SinceImpact, dipDepth, 7.5f);
+        float dip = BehemothMath.PelvisDip(b.SinceImpact, dipDepth, BehemothPace.Settle(b.Scale));
         float armSwing = MathF.Sin(b.GaitPhase) * Math.Clamp(b.Speed / 40f, 0f, 1f) * 0.35f;
         float actionU = b.ActionKind == 1 ? Math.Clamp(b.ActionAge / StompDuration, 0f, 1f)
                       : b.ActionKind == 2 ? Math.Clamp(b.ActionAge / SweepDuration, 0f, 1f)
@@ -2007,7 +2878,13 @@ public sealed class Behemoths
                       : b.ActionKind == 6 ? Math.Clamp(b.ActionAge / ArmFieldDuration, 0f, 1f)
                       : b.ActionKind == 7 ? Math.Clamp(b.ActionAge / ArmFlakDuration, 0f, 1f)
                       : b.ActionKind == 8 ? Math.Clamp(b.ActionAge / RoarDuration, 0f, 1f)
-                      : b.ActionKind == 9 ? Math.Clamp(b.ActionAge / LandDuration, 0f, 1f) : 0f;
+                      : b.ActionKind == 9 ? Math.Clamp(b.ActionAge / LandDuration, 0f, 1f)
+                      : b.ActionKind == Flourish ? Math.Clamp(b.ActionAge / BehemothFlourish.Duration, 0f, 1f)
+                      : b.ActionKind == Slam ? Math.Clamp(b.ActionAge / BehemothSlam.Duration, 0f, 1f)
+                      : b.ActionKind == PowerOff ? 1f
+                      : b.ActionKind == Crash || Resting(b.ActionKind) ? Math.Clamp(b.ActionAge / BehemothMoves.Length(RestMove(b.ActionKind)), 0f, 1f)
+                      : b.ActionKind == Fall ? Math.Clamp(b.ActionAge / FallDuration, 0f, 1f)
+                      : b.ActionKind == Palm ? Math.Clamp(b.ActionAge / BehemothPalm.Duration, 0f, 1f) : 0f;
         bool laserOn = b.ActionKind == 5 && b.ActionAge >= LaserCharge && b.ActionAge <= LaserStop;
         float laserChargeU = b.ActionKind == 5 && b.ActionAge < LaserCharge ? Math.Clamp(b.ActionAge / LaserCharge, 0f, 1f) : 0f;
         float laserPow = !laserOn ? 0f
@@ -2015,13 +2892,33 @@ public sealed class Behemoths
         float takeoffU = b.TakeoffAge >= 0f ? Math.Clamp(b.TakeoffAge / TakeoffDuration, 0f, 1f) : 0f;
         float takeoffBlend = b.TakeoffAge < 0f ? 0f
             : Math.Clamp(takeoffU / 0.10f, 0f, 1f) * Math.Clamp((1f - takeoffU) / 0.22f, 0f, 1f);
-        bool thrusters = b.Flying && (b.TakeoffAge < 0f || b.TakeoffAge >= TakeoffIgnite * 0.45f) || b.Altitude > 3f;
+        bool thrusters = b.ActionKind == Crash ? b.ActionAge < 0.7f && (int)(b.ActionAge * 14f) % 2 == 0 : b.Flying && (b.TakeoffAge < 0f || b.TakeoffAge >= TakeoffIgnite * 0.45f) || b.Altitude > 3f
+            || b.ActionKind == Slam && actionU >= BehemothSlam.LeapU && actionU < BehemothSlam.LandU - 0.05f   // his jets carry the leap
+            || b.ActionKind == Palm && actionU >= BehemothPalm.DashU && actionU < BehemothPalm.StrikeU;   // and the dash
+        float slamGround = b.ActionKind == Slam ? b.SlamHome + (b.SlamHitY - b.SlamHome) * BehemothSlam.Landed(actionU) : b.Pos.Y;
+        var (aimPitch, aimYaw) = AimNow(b);
+        var (extra, extraU, extraW) = Over(b);
         return new BehemothView(b.Id, b.Pos, b.Yaw, b.Scale, b.CylinderHead, b.Speed, b.GaitPhase, dip, armSwing,
             b.HeadYaw, b.KneelBlend, b.ActionKind, actionU,
-            FootNow(b, b.Left, false), FootNow(b, b.Right, true), b.Hp, b.MaxHp, !b.Rider.IsNone,
+            FootNow(b, b.Left), FootNow(b, b.Right), b.Hp, b.MaxHp, !b.Rider.IsNone,
             b.Altitude, b.FlightBlend, b.PitchTilt, thrusters, b.FlightPhase, b.AscentPose, b.DescentPose,
             laserOn, b.LaserNow, laserPow, laserChargeU, b.Boost, takeoffU, takeoffBlend, b.ArmGuns, b.Rider,
-            b.Team, b.Autonomous, b.Faction);
+            b.Team, b.Autonomous, b.Faction, slamGround, b.SlamHitY, b.PalmLow,
+            Vector3.Dot(b.ReelDir, ForwardOf(b.Yaw)) * b.ReelPower * BehemothPace.Reeling(b.ReelAge, b.Scale),
+            -Vector3.Dot(b.ReelDir, LeftOf(b.Yaw)) * b.ReelPower * BehemothPace.Reeling(b.ReelAge, b.Scale),
+            aimPitch, aimYaw, b.Answering, BehemothMath.WrapAngle(b.Left.PlantedYaw - b.Yaw), BehemothMath.WrapAngle(b.Right.PlantedYaw - b.Yaw), b.Lost,
+            extra, extraU, extraW, b.HeadPitch, b.Slope);
+    }
+
+    /// <summary>0.25.0: how far down (+) and left (+) of straight ahead the thing he shoots at is, from his shoulders. Without a target: level, or the slope the shots take from the air.</summary>
+    static (float Pitch, float Yaw) AimNow(Behemoth b)
+    {
+        if (b.ActionKind is not (3 or 5 or 6 or 7)) return default;
+        if (!b.HasFireAim) return (b.Altitude > 25f ? 0.84f : -0.06f, 0f);
+        var d = b.FireAim - (b.Pos + new Vector3(0f, b.Altitude + 850f * b.Scale, 0f));
+        float flat = MathF.Sqrt(d.X * d.X + d.Z * d.Z);
+        float yaw = flat > 60f * b.Scale ? Math.Clamp(BehemothMath.WrapAngle(MathF.Atan2(d.X, d.Z) - b.Yaw), -0.7f, 0.7f) : 0f;
+        return (Math.Clamp(MathF.Atan2(-d.Y, MathF.Max(flat, 1f)), -1.1f, 1.15f), yaw);
     }
 
     public bool TryAim(int id, out Vector3 aim)
@@ -2046,22 +2943,25 @@ public sealed class Behemoths
         }
     }
 
-    public BehemothView[] Views() => _list.Count == 0 ? [] : [.. _list.Select(ToView)];
+    /// <summary>Everything to draw: the living, then the falling (Hp 0).</summary>
+    public BehemothView[] Views() => _list.Count + _dying.Count == 0 ? [] : [.. _list.Select(ToView), .. _dying.Select(ToView)];
 
     public BehemothDebrisView[] DebrisViews() => _debris.Count == 0 ? [] :
-        [.. _debris.Select(d => new BehemothDebrisView(d.Id, d.Mesh, d.Pos, d.Rot, d.Scale))];
+        [.. _debris.Select(d => new BehemothDebrisView(d.Id, d.Mesh, d.Pos, d.Rot, d.Scale, d.Guns))];
 
     public void Hash(ref StateHasher h)
     {
         h.Add(_list.Count);
-        foreach (var b in _list) { h.Add(b.Id); h.Add(b.Pos); h.Add(b.Yaw); h.Add(b.Speed); h.Add(b.Hp); h.Add(b.KneelBlend); h.Add(b.Altitude); h.Add(b.Flying); h.Add(b.Team); h.Add(b.Autonomous); h.Add(b.Faction); }
+        foreach (var b in _list) { h.Add(b.Id); h.Add(b.Pos); h.Add(b.Yaw); h.Add(b.Speed); h.Add(b.Hp); h.Add(b.Lost); h.Add(b.KneelBlend); h.Add(b.Altitude); h.Add(b.Flying); h.Add(b.ActionKind); h.Add(b.Team); h.Add(b.Autonomous); h.Add(b.Faction); }
+        h.Add(_dying.Count);
+        foreach (var b in _dying) { h.Add(b.Id); h.Add(b.Pos); h.Add(b.ActionAge); }
         h.Add(_debris.Count);
         foreach (var d in _debris) { h.Add(d.Id); h.Add(d.Pos); }
     }
 
     public void Write(BinaryWriter w)
     {
-        w.Write(1);
+        w.Write(3);   // 2 (0.23.0): + how much of the left arm is gone; 3 (0.28.0): + whether he sits (1, 3 of his own) or is switched off (2)
         w.Write(_nextId);
         w.Write(_list.Count);
         foreach (var b in _list)
@@ -2089,6 +2989,8 @@ public sealed class Behemoths
             w.Write(b.FollowTarget.IsNone ? 0 : b.FollowTarget.Generation);
             w.Write(b.Rider.IsNone ? -1 : b.Rider.Slot);
             w.Write(b.Rider.IsNone ? 0 : b.Rider.Generation);
+            w.Write(b.Lost);
+            w.Write((byte)(b.ActionKind is SitDown or Sitting ? b.AutoSat ? 3 : 1 : b.ActionKind is PowerDown or PowerOff ? 2 : 0));
         }
     }
 
@@ -2096,6 +2998,7 @@ public sealed class Behemoths
     public string? Read(BinaryReader r)
     {
         _list.Clear();
+        _dying.Clear();
         _debris.Clear();
         _lastBarkTick.Clear();
         _nextId = 0;
@@ -2103,7 +3006,7 @@ public sealed class Behemoths
         {
             if (r.BaseStream.CanSeek && r.BaseStream.Position >= r.BaseStream.Length) return null;
             int ver = r.ReadInt32();
-            if (ver != 1) return $"unknown version {ver}";
+            if (ver is not (1 or 2 or 3)) return $"unknown version {ver}";
             int next = r.ReadInt32(), n = r.ReadInt32();
             if (n < 0 || n > MaxBehemoths) return $"bad count {n}";
             for (int i = 0; i < n; i++)
@@ -2122,6 +3025,8 @@ public sealed class Behemoths
                 var goal = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
                 int fSlot = r.ReadInt32(), fGen = r.ReadInt32();
                 int rSlot = r.ReadInt32(), rGen = r.ReadInt32();
+                byte lost = ver >= 2 ? Math.Min(r.ReadByte(), (byte)3) : (byte)0;
+                byte rest = ver >= 3 ? r.ReadByte() : (byte)0;
                 if (id <= 0 || !AirMath.Ok(pos)) continue;
                 float sc = BehemothMath.ClampScale(scale);
                 float safeMax = float.IsFinite(maxHp) && maxHp > 1f ? maxHp : BaseHp * (sc / BehemothRig.ScaleIronGiant);
@@ -2131,7 +3036,7 @@ public sealed class Behemoths
                 float safeTAlt = float.IsFinite(targetAlt) ? Math.Clamp(targetAlt, 0f, 8000f) : 0f;
                 var b = new Behemoth
                 {
-                    Id = id, Pos = pos, Yaw = safeYaw, Scale = sc, Hp = safeHp, MaxHp = safeMax,
+                    Id = id, Pos = pos, Yaw = safeYaw, Scale = sc, Hp = safeHp, MaxHp = safeMax, Lost = lost,
                     CylinderHead = cyl, ArmGuns = armGuns, Team = team, Faction = faction, Autonomous = auto,
                     Kneeling = kneeling, KneelBlend = float.IsFinite(kneelBlend) ? Math.Clamp(kneelBlend, 0f, 1f) : 0f,
                     Flying = flying, Boost = boost, TargetAlt = safeTAlt, Altitude = safeAlt,
@@ -2149,6 +3054,13 @@ public sealed class Behemoths
                 b.Left.Planted = new Vector3(pos.X + (lft.X * BehemothRig.HipL.X + fwd.X * BehemothRig.HipL.Z) * sc, pos.Y + BehemothRig.AnkleHeight * sc, pos.Z + (lft.Z * BehemothRig.HipL.X + fwd.Z * BehemothRig.HipL.Z) * sc);
                 b.Right.Planted = new Vector3(pos.X + (lft.X * BehemothRig.HipR.X + fwd.X * BehemothRig.HipR.Z) * sc, pos.Y + BehemothRig.AnkleHeight * sc, pos.Z + (lft.Z * BehemothRig.HipR.X + fwd.Z * BehemothRig.HipR.Z) * sc);
                 b.Left.PlantedYaw = b.Right.PlantedYaw = safeYaw;
+                if (rest is >= 1 and <= 3 && !flying && safeAlt <= 0f)
+                {
+                    b.ActionKind = rest == 2 ? PowerOff : Sitting;
+                    b.AutoSat = rest == 3;
+                    b.Kneeling = false;
+                    b.KneelBlend = 0f;
+                }
                 b.SeatPos = ComputeSeatPos(ToView(b));
                 _list.Add(b);
             }
@@ -2159,237 +3071,25 @@ public sealed class Behemoths
         catch (Exception e) { return e.GetType().Name; }
     }
 
-    /// <summary>Builds world-space (Mesh, PivotPos, WorldRot, LocalBox) for all 15 rigid parts of a live Behemoth.</summary>
+    static readonly (string Mesh, PartBox Box)[] s_partMeshes =
+    [
+        (BehemothRig.Pelvis, BehemothRig.BoxPelvis), (BehemothRig.Torso, BehemothRig.BoxTorso), (BehemothRig.Head, BehemothRig.BoxHead),
+        (BehemothRig.UpperArmL, BehemothRig.BoxUpperArmL), (BehemothRig.ForearmL, BehemothRig.BoxForearmL), (BehemothRig.HandL, BehemothRig.BoxHandL),
+        (BehemothRig.UpperArmR, BehemothRig.BoxUpperArmR), (BehemothRig.ForearmR, BehemothRig.BoxForearmR), (BehemothRig.HandR, BehemothRig.BoxHandR),
+        (BehemothRig.ThighL, BehemothRig.BoxThighL), (BehemothRig.ShinL, BehemothRig.BoxShinL), (BehemothRig.FootL, BehemothRig.BoxFootL),
+        (BehemothRig.ThighR, BehemothRig.BoxThighR), (BehemothRig.ShinR, BehemothRig.BoxShinR), (BehemothRig.FootR, BehemothRig.BoxFootR),
+    ];
+
+    /// <summary>Builds world-space (Mesh, PivotPos, WorldRot, LocalBox) for all 15 rigid parts of a live Behemoth. 0.23.0: the pose is StobePose's.</summary>
     public static (string Mesh, Vector3 Pos, Quaternion Rot, PartBox Box)[] BuildParts(BehemothView b)
     {
-        float s = b.Scale;
-        var yawQ = Quaternion.CreateFromAxisAngle(Vector3.UnitY, b.Yaw);
-        var invYawQ = Quaternion.Conjugate(yawQ);
-        var fwd = Vector3.Transform(Vector3.UnitZ, yawQ);
-
-        // Sample baked MotionLab poses (Takeoff, LaserHover, Landing, Stomp, Sweep, Roar, Walk, AimFire)
-        static float Ease(float t)
-        {
-            float c = Math.Clamp(t, 0f, 1f);
-            return c * c * (3f - 2f * c);
-        }
-        static BehemothClips.PoseFrame Mirror(BehemothClips.PoseFrame p) => new(
-            p.Crouch, p.TorsoPitch, -p.TorsoYaw, -p.TorsoRoll, p.HeadPitch,
-            p.ArmRPitch, -p.ArmRRoll, p.ForearmR, p.ArmLPitch, -p.ArmLRoll, p.ForearmL,
-            p.TuckR, p.TuckL);
-
-        float tkW = b.ActionKind == 0 ? Math.Clamp(b.TakeoffBlend, 0f, 1f) : 0f;
-        var tkPose = tkW > 0.005f ? BehemothClips.SampleTakeoff(b.TakeoffU) : default;
-        float lhEnv = b.ActionKind == 5
-            ? Math.Clamp(b.ActionU / 0.14f, 0f, 1f) * Math.Clamp((1f - b.ActionU) / 0.16f, 0f, 1f)
-            : 0f;
-        float lhW = lhEnv * (0.55f + 0.45f * Math.Clamp(b.FlightBlend, 0f, 1f));
-        var lhPose = lhW > 0.005f ? BehemothClips.SampleLaserHover(b.ActionU) : default;
-
-        // Baked MotionLab action clips (Stomp=1, Sweep=2, AimFire=3/4/6/7, Roar=8, Landing=9)
-        float actW = 0f;
-        BehemothClips.PoseFrame actPose = default;
-        if (b.ActionKind is 1 or 2 or 3 or 4 or 6 or 7 or 8 or 9)
-        {
-            float u = b.ActionU;
-            float env = Ease(u / 0.12f) * Ease((1f - u) / 0.16f);
-            actW = env;
-            actPose = b.ActionKind switch
-            {
-                1 => BehemothClips.SampleStomp(u),
-                2 => BehemothClips.SampleSweep(u),
-                6 => Mirror(BehemothClips.SampleAimFire(u)),
-                8 => BehemothClips.SampleRoar(u),
-                9 => BehemothClips.SampleLanding(u),
-                _ => BehemothClips.SampleAimFire(u),
-            };
-        }
-
-        float fbClamp = Math.Clamp(b.FlightBlend, 0f, 1f);
-        float groundMask = 1f - fbClamp;
-        float gaitWeight = Math.Clamp(b.Speed / 40f, 0f, 1f) * groundMask * (1f - Math.Clamp(b.KneelBlend, 0f, 1f));
-        float walkW = b.ActionKind == 0 && tkW < 0.05f ? gaitWeight * 0.85f : 0f;
-        float gaitU = ((b.GaitPhase / MathF.Tau) % 1f + 1f) % 1f;
-        var walkPose = walkW > 0.01f ? BehemothClips.SampleWalk(gaitU) : default;
-
-        // Pelvis world position: ground + PelvisHeight - dip - kneelDrop - clipCrouch, smoothly blended to Altitude + hover bob when flying
-        float kneelDrop = BehemothRig.PelvisHeight * 0.42f * s * Math.Clamp(b.KneelBlend, 0f, 1f);
-        float clipCrouch = tkPose.Crouch * tkW + actPose.Crouch * actW;
-        float takeoffDrop = BehemothRig.PelvisHeight * 0.72f * s * Math.Clamp(clipCrouch, 0f, 0.50f);
-        float groundPelvisY = MathF.Min(b.Pos.Y, MathF.Min(b.AnkleL.Y, b.AnkleR.Y) - BehemothRig.AnkleHeight * s + 15f * s)
-            + BehemothRig.PelvisHeight * s - b.Dip - MathF.Max(kneelDrop, takeoffDrop);
-        float hoverBob = b.FlightBlend * MathF.Sin(b.FlightPhase * 2.1f) * 14f * s;
-        float airPelvisY = b.Pos.Y + b.Altitude + hoverBob + BehemothRig.PelvisHeight * s;
-        float pelvisY = groundPelvisY + (airPelvisY - groundPelvisY) * fbClamp;
-        var pelvisPos = new Vector3(b.Pos.X, pelvisY, b.Pos.Z);
-        // Hip-pivot: pelvis yaw & hip-drop synced to bipedal gait + stance-foot tracking when pivoting in place!
-        float gaitSin = MathF.Sin(b.GaitPhase);
-        float hipYaw = gaitSin * 0.14f * gaitWeight;
-        float hipRoll = gaitSin * 0.065f * gaitWeight;
-        float pivotDelta = 0f;
-        var footSpan = b.AnkleL - b.AnkleR;
-        if (groundMask > 0.05f && footSpan.X * footSpan.X + footSpan.Z * footSpan.Z > 1f)
-        {
-            float stanceYaw = MathF.Atan2(-footSpan.Z, footSpan.X);
-            pivotDelta = Math.Clamp(BehemothMath.WrapAngle(stanceYaw - b.Yaw), -0.35f, 0.35f) * groundMask;
-        }
-        float pelvisYaw = hipYaw + pivotDelta * 0.55f;
-        float hoverRoll = b.FlightBlend * MathF.Sin(b.FlightPhase * 1.3f) * 0.055f;
-        var pelvisRot = Quaternion.Normalize(yawQ * Quaternion.CreateFromYawPitchRoll(pelvisYaw, b.PitchTilt, hoverRoll + hipRoll));
-
-        // Torso on Waist with walking lean, kneel bow, organic hover breathe, hip counter-twist, and aim twist!
-        float hoverBreathe = b.FlightBlend * MathF.Sin(b.FlightPhase * 1.7f) * 0.045f;
-        float leanPitch = Math.Clamp(b.Speed / 120f, 0f, 1f) * 0.08f * groundMask + b.KneelBlend * 0.22f + hoverBreathe;
-        float sweepYaw = -hipYaw * 0.85f - pivotDelta * 0.45f, sweepArmPitch = 0f, sweepArmRoll = 0f, leftArmPitch = 0f, leftArmRoll = 0f, headPitch = 0f, fireRecoil = 0f;
-        float aimForeL = 0f, aimForeR = 0f;
-        if (b.ActionKind is 3 or 4 or 7)
-        {
-            // Extra elevation for skyward MIRV (4) and rapid Flak recoil pulse (7) layered over baked AimFire clip
-            float u = b.ActionU;
-            float raise = u < 0.24f ? Ease(u / 0.24f) : u < 0.78f ? 1f : 1f - Ease((u - 0.78f) / 0.22f);
-            bool airAim = b.FlightBlend > 0.25f;
-            fireRecoil = b.ActionKind == 7 && u is >= 0.22f and <= 0.76f
-                ? MathF.Pow(MathF.Abs(MathF.Sin((u - 0.22f) * 29f)), 0.7f) * 0.14f : 0f;
-            float extraPitch = b.ActionKind == 4 ? -0.68f : (airAim ? 0.55f : 0f);
-            sweepArmPitch = (extraPitch - fireRecoil) * raise;
-            aimForeR = -fireRecoil * 1.2f * raise;
-            if (b.ActionKind == 4) { leanPitch -= 0.10f * raise; headPitch -= 0.24f * raise; }
-            else if (airAim) { leanPitch += 0.14f * raise; headPitch += 0.26f * raise; }
-        }
-        else if (b.ActionKind == 6)
-        {
-            // Air-aim pitch adjustment for left-arm Field Gun layered over mirrored baked AimFire clip
-            float u = b.ActionU;
-            float raise = u < 0.26f ? Ease(u / 0.26f) : u < 0.76f ? 1f : 1f - Ease((u - 0.76f) / 0.24f);
-            if (b.FlightBlend > 0.25f)
-            {
-                leftArmPitch = 0.55f * raise;
-                leanPitch += 0.14f * raise;
-                headPitch += 0.26f * raise;
-            }
-        }
-        float torsoRoll = tkPose.TorsoRoll * tkW + lhPose.TorsoRoll * lhW + actPose.TorsoRoll * actW + walkPose.TorsoRoll * walkW;
-        leanPitch += tkPose.TorsoPitch * tkW + lhPose.TorsoPitch * lhW + actPose.TorsoPitch * actW + walkPose.TorsoPitch * walkW;
-        sweepYaw += tkPose.TorsoYaw * tkW + lhPose.TorsoYaw * lhW + actPose.TorsoYaw * actW + walkPose.TorsoYaw * walkW;
-        var torsoPos = pelvisPos + Vector3.Transform(BehemothRig.Waist * s, pelvisRot);
-        var torsoRot = Quaternion.Normalize(pelvisRot * Quaternion.CreateFromYawPitchRoll(sweepYaw, leanPitch, torsoRoll));
-
-        // Head on Neck (looks skyward on Superman ascent, down toward landing zone on descent, or follows baked MotionLab clips!)
-        float ap = Math.Clamp(b.AscentPose, 0f, 1f) * (1f - tkW * 0.85f);
-        float dp = Math.Clamp(b.DescentPose, 0f, 1f);
-        headPitch += dp * 0.28f - ap * 0.28f + tkPose.HeadPitch * tkW + lhPose.HeadPitch * lhW + actPose.HeadPitch * actW + walkPose.HeadPitch * walkW;
-        var headPos = torsoPos + Vector3.Transform(BehemothRig.Neck * s, torsoRot);
-        var headRot = Quaternion.Normalize(torsoRot * Quaternion.CreateFromYawPitchRoll(b.HeadYaw, headPitch, 0f));
-        string headMesh = b.CylinderHead ? BehemothRig.HeadCyl : BehemothRig.Head;
-        var headBox = b.CylinderHead ? BehemothRig.BoxHeadCyl : BehemothRig.BoxHead;
-
-        // Arms: organic hover-stabilizer pose in flight, Superman right-arm-up on ascent, and BOTH arms raised up on descent!
-        float fb = Math.Clamp(b.FlightBlend, 0f, 1f);
-        float lAimMask = b.ActionKind == 6 ? 0f : 1f;
-        float rAimMask = b.ActionKind is 3 or 4 or 7 ? 0f : 1f;
-        float freeL = Math.Clamp(1f - dp, 0f, 1f) * lAimMask;
-        float freeR = Math.Clamp(1f - ap - dp, 0f, 1f) * rAimMask;
-
-        float hoverArmL = fb * freeL * (0.18f + MathF.Sin(b.FlightPhase * 1.9f) * 0.08f) + ap * 0.28f;
-        float hoverRollL = fb * freeL * (-0.24f - MathF.Sin(b.FlightPhase * 1.4f) * 0.05f) * (1f - ap * 0.45f);
-        float descentArmL = dp * -2.35f;   // both arms raised high in the air as he descends to land!
-        float descentRollL = dp * -0.42f;
-
-        float supermanArmR = ap * rAimMask * -2.85f;   // iconic Superman / Iron Giant right arm stretched out ahead & skyward!
-        float supermanRollR = ap * rAimMask * -0.18f;
-        float descentArmR = dp * rAimMask * -2.35f;
-        float descentRollR = dp * rAimMask * 0.42f;
-        float hoverArmR = fb * freeR * (0.18f + MathF.Sin(b.FlightPhase * 1.9f + 0.8f) * 0.08f);
-        float hoverRollR = fb * freeR * (0.24f + MathF.Sin(b.FlightPhase * 1.4f + 0.8f) * 0.05f);
-
-        float clipW = Math.Clamp(tkW + lhW + actW + walkW, 0f, 1f);
-        float procMask = 1f - clipW;
-        float clipArmLP = tkPose.ArmLPitch * tkW + lhPose.ArmLPitch * lhW + actPose.ArmLPitch * actW + walkPose.ArmLPitch * walkW;
-        float clipArmLR = tkPose.ArmLRoll * tkW + lhPose.ArmLRoll * lhW + actPose.ArmLRoll * actW + walkPose.ArmLRoll * walkW;
-        float clipArmRP = tkPose.ArmRPitch * tkW + lhPose.ArmRPitch * lhW + actPose.ArmRPitch * actW + walkPose.ArmRPitch * walkW;
-        float clipArmRR = tkPose.ArmRRoll * tkW + lhPose.ArmRRoll * lhW + actPose.ArmRRoll * actW + walkPose.ArmRRoll * walkW;
-        float clipForeL = tkPose.ForearmL * tkW + lhPose.ForearmL * lhW + actPose.ForearmL * actW + walkPose.ForearmL * walkW;
-        float clipForeR = tkPose.ForearmR * tkW + lhPose.ForearmR * lhW + actPose.ForearmR * actW + walkPose.ForearmR * walkW;
-
-        var shL = torsoPos + Vector3.Transform(BehemothRig.ShoulderL * s, torsoRot);
-        var shR = torsoPos + Vector3.Transform(BehemothRig.ShoulderR * s, torsoRot);
-        // Fluid natural arm sway: baked MotionLab walk/action clips + subtle breathing idle sway
-        float speedNorm = Math.Clamp(b.Speed / 40f, 0f, 1f);
-        float idleBreathL = (1f - fb) * (1f - speedNorm * 0.7f) * MathF.Sin(b.FlightPhase * 1.15f) * 0.045f;
-        float idleBreathR = (1f - fb) * (1f - speedNorm * 0.7f) * MathF.Sin(b.FlightPhase * 1.15f + 0.5f) * 0.045f;
-        float walkRollL = (1f - fb) * speedNorm * (0.06f + 0.045f * MathF.Cos(b.GaitPhase));
-        float walkRollR = -(1f - fb) * speedNorm * (0.06f - 0.045f * MathF.Cos(b.GaitPhase));
-        float armLPitch = ((-b.ArmSwing * (1f - fb) + idleBreathL) * lAimMask + hoverArmL + descentArmL * lAimMask) * procMask + clipArmLP + leftArmPitch;
-        float armLRoll  = ((walkRollL + hoverRollL + descentRollL) * lAimMask) * procMask + clipArmLR + leftArmRoll;
-        float armRPitch = ((b.ArmSwing * (1f - fb) + idleBreathR) * rAimMask + hoverArmR + supermanArmR + descentArmR) * procMask + clipArmRP + sweepArmPitch;
-        float armRRoll  = ((walkRollR + hoverRollR + supermanRollR + descentRollR) * rAimMask) * procMask + clipArmRR + sweepArmRoll;
-        var uArmLRot = Quaternion.Normalize(torsoRot * Quaternion.CreateFromYawPitchRoll(0f, armLPitch, armLRoll));
-        var uArmRRot = Quaternion.Normalize(torsoRot * Quaternion.CreateFromYawPitchRoll(0f, armRPitch, armRRoll));
-
-        var elbowLOff = new Vector3(0.50f, -0.866f, 0f) * (BehemothRig.UpperArmLen * s);
-        var elbowROff = new Vector3(-0.50f, -0.866f, 0f) * (BehemothRig.UpperArmLen * s);
-        var elL = shL + Vector3.Transform(elbowLOff, uArmLRot);
-        var elR = shR + Vector3.Transform(elbowROff, uArmRRot);
-
-        // Phase-lagged forearm bend so elbows whip smoothly behind the upper arm's stride momentum
-        float lagSwingL = MathF.Sin(b.GaitPhase - 0.55f) * speedNorm * 0.35f;
-        float lagSwingR = -MathF.Sin(b.GaitPhase - 0.55f) * speedNorm * 0.35f;
-        float procFBendL = ((-0.18f - MathF.Max(0f, -lagSwingL) * 0.85f * (1f - fb) - fb * 0.36f - ap * 0.22f) * (1f - dp) - dp * 0.38f) * lAimMask;
-        float procFBendR = ((-0.18f - MathF.Max(0f, -lagSwingR) * 0.85f * (1f - fb) - fb * 0.36f) * (1f - ap) * (1f - dp) - dp * 0.38f) * rAimMask;
-        float fBendL = procFBendL * procMask + clipForeL + aimForeL;
-        float fBendR = procFBendR * procMask + clipForeR + aimForeR;
-        var fArmLRot = Quaternion.Normalize(uArmLRot * Quaternion.CreateFromAxisAngle(Vector3.UnitX, fBendL));
-        var fArmRRot = Quaternion.Normalize(uArmRRot * Quaternion.CreateFromAxisAngle(Vector3.UnitX, fBendR));
-
-        var wristLOff = new Vector3(0.45f, -0.892f, 0.05f) * (BehemothRig.ForearmLen * s);
-        var wristROff = new Vector3(-0.45f, -0.892f, 0.05f) * (BehemothRig.ForearmLen * s);
-        var wrL = elL + Vector3.Transform(wristLOff, fArmLRot);
-        var wrR = elR + Vector3.Transform(wristROff, fArmRRot);
-
-        // 2-bone analytical leg IK for Left and Right legs (with airborne knee tuck from baked MotionLab clips!)
-        var hipL = pelvisPos + Vector3.Transform(BehemothRig.HipL * s, pelvisRot);
-        var hipR = pelvisPos + Vector3.Transform(BehemothRig.HipR * s, pelvisRot);
-        float tLen = BehemothRig.ThighLen * s, sLen = BehemothRig.ShinLen * s;
-        float legSpan = tLen + sLen;
-        float stompLiftL = b.ActionKind == 1 ? actPose.TuckL * actW : 0f;
-        float stompLiftR = b.ActionKind == 1 ? actPose.TuckR * actW : 0f;
-        float airTuckL = (tkPose.TuckL * tkW + lhPose.TuckL * lhW) * fb + stompLiftL;
-        float airTuckR = (tkPose.TuckR * tkW + lhPose.TuckR * lhW) * fb + stompLiftR;
-        var ankleL = b.AnkleL + new Vector3(0f, airTuckL * legSpan * 0.45f, 0f) - fwd * (airTuckL * legSpan * 0.22f);
-        var ankleR = b.AnkleR + new Vector3(0f, airTuckR * legSpan * 0.45f, 0f) - fwd * (airTuckR * legSpan * 0.22f);
-        var ikL = BehemothMath.SolveLegIk(hipL, ankleL, fwd, tLen, sLen);
-        var ikR = BehemothMath.SolveLegIk(hipR, ankleR, fwd, tLen, sLen);
-
-        static Quaternion AimDown(Quaternion yawBase, Quaternion invYaw, Vector3 from, Vector3 to)
-        {
-            var d = to - from;
-            if (d.LengthSquared() < 1e-6f) return yawBase;
-            var localDir = Vector3.Transform(Vector3.Normalize(d), invYaw);
-            return Quaternion.Normalize(yawBase * AirFrame.FromTo(-Vector3.UnitY, localDir));
-        }
-
-        var thighLRot = AimDown(yawQ, invYawQ, hipL, ikL.Knee);
-        var shinLRot = AimDown(yawQ, invYawQ, ikL.Knee, ikL.Foot);
-        var thighRRot = AimDown(yawQ, invYawQ, hipR, ikR.Knee);
-        var shinRRot = AimDown(yawQ, invYawQ, ikR.Knee, ikR.Foot);
-
-        return
-        [
-            (BehemothRig.Pelvis,    pelvisPos, pelvisRot, BehemothRig.BoxPelvis),
-            (BehemothRig.Torso,     torsoPos,  torsoRot,  BehemothRig.BoxTorso),
-            (headMesh,              headPos,   headRot,   headBox),
-            (BehemothRig.UpperArmL, shL,       uArmLRot,  BehemothRig.BoxUpperArmL),
-            (BehemothRig.ForearmL,  elL,       fArmLRot,  BehemothRig.BoxForearmL),
-            (BehemothRig.HandL,     wrL,       fArmLRot,  BehemothRig.BoxHandL),
-            (BehemothRig.UpperArmR, shR,       uArmRRot,  BehemothRig.BoxUpperArmR),
-            (BehemothRig.ForearmR,  elR,       fArmRRot,  BehemothRig.BoxForearmR),
-            (BehemothRig.HandR,     wrR,       fArmRRot,  BehemothRig.BoxHandR),
-            (BehemothRig.ThighL,    hipL,      thighLRot, BehemothRig.BoxThighL),
-            (BehemothRig.ShinL,     ikL.Knee,  shinLRot,  BehemothRig.BoxShinL),
-            (BehemothRig.FootL,     ikL.Foot,  yawQ,      BehemothRig.BoxFootL),
-            (BehemothRig.ThighR,    hipR,      thighRRot, BehemothRig.BoxThighR),
-            (BehemothRig.ShinR,     ikR.Knee,  shinRRot,  BehemothRig.BoxShinR),
-            (BehemothRig.FootR,     ikR.Foot,  yawQ,      BehemothRig.BoxFootR),
-        ];
+        var pose = new StobePose();
+        pose.Set(b);
+        Span<(Vector3 Pos, Quaternion Rot)> at = stackalloc (Vector3, Quaternion)[15];
+        pose.Joints(b.Scale, StobePose.Stands(b), at);
+        var parts = new (string Mesh, Vector3 Pos, Quaternion Rot, PartBox Box)[15];
+        for (int i = 0; i < parts.Length; i++) parts[i] = (s_partMeshes[i].Mesh, at[i].Pos, at[i].Rot, s_partMeshes[i].Box);
+        if (b.CylinderHead) parts[2] = (BehemothRig.HeadCyl, at[2].Pos, at[2].Rot, BehemothRig.BoxHeadCyl);
+        return parts;
     }
 }

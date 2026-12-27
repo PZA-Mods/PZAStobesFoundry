@@ -91,5 +91,5 @@ public static class AdminCommand
     public static string Settings(AirView? v) => v is null ? $"air {Version}: {NoView}" : "air settings: " + SettingsLine(v);
 
     static string SettingsLine(AirView v) =>
-        $"charges {(v.BigCharges ? "big" : "classic")}, buildings {(v.BuildingDamage ? "fall" : "stand")}, town buildings {(v.TownDamage ? "fall (experimental)" : "stand")}, missile ruins {(v.MissileRuins ? "on" : "off")}";
+        $"charges {(v.BigCharges ? "big" : "classic")}, buildings {(v.BuildingDamage ? "fall" : "stand")}, town buildings {(v.TownDamage ? "fall (experimental)" : "stand")}, missile ruins {(v.MissileRuins ? "on" : "off")}, flak at {(v.FlakGround ? "air and ground" : "air only")}";
 }

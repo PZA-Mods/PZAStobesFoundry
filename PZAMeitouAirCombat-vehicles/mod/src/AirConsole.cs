@@ -12,7 +12,7 @@
 //   air minefield <x1 m> <z1 m> <x2 m> <z2 m> [rows] [spacing m] [by <id>] | air detonate [charge] | air disarm <charge>   IEDs and mines
 //   air strap <animal id> [command|proximity|timer <s>] [by <id>]   an IED on an animal's back (0.5)
 //   air spot <gun> <x m> <z m> | air spot <gun> off   an artillery piece shells a point until told to stop
-//   air aim <mount> <yaw deg> <pitch deg>   hold a manned gun's aim (AirCombatApi.Aim; handled before Parse, in AirCombatMod)
+//   air aim <mount> <yaw deg> <pitch deg>   hold a manned gun's aim (FoundryApi.Aim; handled before Parse, in AirCombatMod)
 //   air hp <id> | air status | air counters [prefix]
 using System.Globalization;
 using System.Numerics;
@@ -26,6 +26,7 @@ public static class AirConsole
 {
     public const string Usage = "air fly|missile|flak|catapult|blastnear|mount|gun|spot|strap|man|leave|ied|mine|minefield|vest|silo|launch|behemoth|detonate|disarm|hp|cam|status|counters ...";
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+    static readonly bool Testing = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PZA_AIR_TEST_DIR"));   // set by our own test runner only
 
     /// <summary>
     /// One console line (the words after "air"): the command to queue for tick <paramref name="tick"/> + 1 (null: none) and the answer.
@@ -37,6 +38,24 @@ public static class AirConsole
         long due = tick + 1;
         switch (a[0])
         {
+            // 0.29.0, test runs only (tests/headless/wallflak_take.py): a wall with the Twin Flak Turret on it, and a character marked as caged
+            case "testwall" when Testing && a.Count >= 4 && Num(a[1]) is { } twx && Num(a[2]) is { } twy && Num(a[3]) is { } twz:
+                var foot = new Vector3(twx, twy, twz);
+                return (new global::Meitou.Simulation.Construction.DebugPlacePlayerBuildings([
+                    new("3004-Walls.mod", foot, Quaternion.Identity),
+                    new(Mounts.WallRecord, foot + new Vector3(-1.27f, 47.8f, 80.5f), Quaternion.Identity),
+                ]) { Tick = due }, "queued");
+            case "panel" when Testing:   // 0.30.0 (tests/headless/build_take.py): open or fold the panel, and where its buttons are
+                if (a.Count > 1 && a[1] is "open" or "fold") AirUi.Dock?.Fold(a[1] == "fold");
+                return (null, AirUi.Dock?.Buttons() ?? "no panel");
+            case "testunlock" when Testing:   // Prototype Harpoon Turrets, the research the turret comes with
+                return (new DebugResearch(DebugResearchAction.Unlock, "3002-gamedata.base") { Tick = due }, "queued");
+            case "testput" when Testing && a.Count >= 5 && Id(a[1]) is { } put && Num(a[2]) is { } tpx && Num(a[3]) is { } tpy && Num(a[4]) is { } tpz:
+                return (new DebugTeleport([put], new Vector3(tpx, tpy, tpz)) { Tick = due }, "queued");
+            case "testman" when Testing && a.Count >= 3 && Id(a[1]) is { } man:   // what a right click on the turret sends
+                return (new global::Meitou.Simulation.Production.UseTurretOrder([man], a[2]) { Tick = due }, "queued");
+            case "testcage" when Testing && a.Count >= 2 && Id(a[1]) is { } caged:
+                return (new MountCommand("testcage", 0, Gunner: caged) { Tick = due }, "queued");
             case "fly" when a.Count >= 3 && a[2] == "off" && Id(a[1]) is { } off:
                 return (new FlierCommand(off, false) { Tick = due }, "queued");
             case "fly" when a.Count >= 2 && Id(a[1]) is { } id:
@@ -123,6 +142,10 @@ public static class AirConsole
                 return (new RailCommand(a[1] == "train" ? "spawn_train" : a[1]) { Tick = due }, "queued");
             case "rpg" when a.Count >= 3 && Num(a[1]) is { } rx && Num(a[2]) is { } rz:
                 return (new RpgCommand(new Vector3(rx * 10f, float.NaN, rz * 10f)) { Tick = due }, "queued");
+            case "wp" when a.Count >= 2 && a[1] == "clear":
+                return (new WpCommand("clear") { Tick = due }, "queued");
+            case "wp" when a.Count >= 3 && Num(a[1]) is { } wpx && Num(a[2]) is { } wpz:   // air wp <x_m> <z_m>: a white phosphorus burst over that spot
+                return (new WpCommand("burst", new Vector3(wpx * 10f, 0f, wpz * 10f)) { Tick = due }, "queued");
             case "smoke" when a.Count >= 2 && a[1] == "clear":
                 return (new SmokeCommand("clear") { Tick = due }, "queued");
             case "smoke" when a.Count >= 4 && Num(a[2]) is { } sx && Num(a[3]) is { } sz:
@@ -141,15 +164,17 @@ public static class AirConsole
             {
                 float bsc = BehemothRig.ScaleIronGiant;
                 bool cyl = false;
+                float face = 0f;
                 for (int i = 4; i < a.Count; i++)
                 {
-                    if (a[i] == "iron") bsc = BehemothRig.ScaleIronGiant;
+                    if (a[i].StartsWith("yaw") && Num(a[i][3..]) is { } turned) face = turned * MathF.PI / 180f;
+                    else if (a[i] == "iron") bsc = BehemothRig.ScaleIronGiant;
                     else if (a[i] == "titan") bsc = BehemothRig.ScaleTitan;
                     else if (a[i] == "canon") bsc = BehemothRig.ScaleCanon;
                     else if (a[i] == "cyl") cyl = true;
                     else if (Num(a[i]) is { } sc && sc > 0f) bsc = sc;
                 }
-                return (new BehemothCommand("spawn", 0, new Vector3(bx * 10f, float.NaN, bz * 10f), bsc, cyl) { Tick = due }, "queued");
+                return (new BehemothCommand("spawn", 0, new Vector3(bx * 10f, float.NaN, bz * 10f), bsc, cyl, face) { Tick = due }, "queued");
             }
             case "behemoth" when a.Count >= 4 && a[1] == "walk" && Num(a[2]) is { } wx && Num(a[3]) is { } wz:
                 return (new BehemothCommand("walk", a.Count >= 5 && int.TryParse(a[4], NumberStyles.Integer, Inv, out int wid) ? wid : 0, new Vector3(wx * 10f, float.NaN, wz * 10f)) { Tick = due }, "queued");
@@ -205,7 +230,7 @@ public static class AirConsole
             }
             case "behemoth" when a.Count >= 2 && a[1] == "land":
                 return (new BehemothCommand("land", a.Count >= 3 && int.TryParse(a[2], NumberStyles.Integer, Inv, out int lid) ? lid : 0) { Tick = due }, "queued");
-            case "behemoth" when a.Count >= 2 && a[1] is "kneel" or "stand" or "stomp" or "sweep" or "wow" or "roar":
+            case "behemoth" when a.Count >= 2 && a[1] is "kneel" or "stand" or "sit" or "power" or "stomp" or "sweep" or "slam" or "wow" or "roar" or "flourish":
                 return (new BehemothCommand(a[1] == "roar" ? "wow" : a[1], a.Count >= 3 && int.TryParse(a[2], NumberStyles.Integer, Inv, out int aid) ? aid : 0) { Tick = due }, "queued");
             case "behemoth" when a.Count >= 2 && a[1] == "mount":
             {
@@ -218,7 +243,7 @@ public static class AirConsole
                 return (new BehemothCommand("dismount", a.Count >= 3 && int.TryParse(a[2], NumberStyles.Integer, Inv, out int dmid) ? dmid : 0) { Tick = due }, "queued");
             case "behemoth" when a.Count >= 4 && a[1] == "drive" && Num(a[2]) is { } dfwd && Num(a[3]) is { } dturn:
                 return (new BehemothCommand("drive", a.Count >= 5 && int.TryParse(a[4], NumberStyles.Integer, Inv, out int drid) ? drid : 0, Forward: dfwd, Turn: dturn) { Tick = due }, "queued");
-            case "behemoth" when a.Count >= 2 && a[1] is "fire" or "strike" or "laser" or "field" or "flak":
+            case "behemoth" when a.Count >= 2 && a[1] is "fire" or "wp" or "strike" or "laser" or "palm" or "field" or "flak":
             {
                 Vector3 aim = default;
                 int fid = 0;
@@ -246,7 +271,7 @@ public static class AirConsole
             case "behemoth" when a.Count >= 2 && a[1] == "clear":
                 return (new BehemothCommand("clear") { Tick = due }, "queued");
             case "behemoth":
-                return (null, "air behemoth spawn <x> <z> [iron|titan|canon|cyl] | walk <x> <z> | follow | mount | dismount | drive <fwd> <turn> | fly [alt_m] | land | kneel | stand | stomp | sweep | wow | fire [x z] | strike <Town|x z> | laser [Town|x z] | stop | detonate | clear");
+                return (null, "air behemoth spawn <x> <z> [iron|titan|canon|cyl] [yaw<degrees>] | walk <x> <z> | follow | mount | dismount | drive <fwd> <turn> | fly [alt_m] | land | kneel | stand | stomp | sweep | slam | wow | flourish | fire [x z] | strike <Town|x z> | laser [Town|x z] | palm [x z] | stop | detonate | clear");
             case "eye" when a.Count >= 2 && a[1] is "clear" or "cancel":
                 return (new EyeCommand("clear") { Tick = due }, "queued");
             case "eye" when a.Count >= 2 && OrbitalEye.TryParseKind(a[1], out var eyeKind):
@@ -270,7 +295,7 @@ public static class AirConsole
             }
             case "carbine" when a.Count >= 5 && Id(a[1]) is { } shooter && Num(a[2]) is { } cx && Num(a[3]) is { } cy && Num(a[4]) is { } cz:
                 // 0.17.39 (dev, the headless proofs): <shooter> fires the Scrap Carbine down the sights at the point (u), as WASD's CarbineFire
-                return (null, AirCombatApi.CarbineFire(shooter, new Vector3(cx, cy, cz), true) ? "fire asked" : "refused (reloading, cycling or too many asks)");
+                return (null, FoundryApi.CarbineFire(shooter, new Vector3(cx, cy, cz), true) ? "fire asked" : "refused (reloading, cycling or too many asks)");
             case "vest" when a.Count >= 2 && Id(a[1]) is { } wearer:   // 0.16.0: set off the IED vest a character wears
                 return (new ChargeCommand("vest") { Tick = due, Carrier = wearer }, "queued");
             case "detonate":

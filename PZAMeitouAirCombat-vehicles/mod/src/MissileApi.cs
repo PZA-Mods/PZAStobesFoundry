@@ -1,7 +1,7 @@
 // Stobe's Foundry by PZA: the launch door for the ballistic missile (0.17.0). Author: PZA. Licence: GPLv3 or later.
 // The contract agreed with the NarkOS session (2026-12-13, "MissileApi v1"): NarkOS's terminal finds this class by type name (no reference
 // either way). Only int, float, bool, string and System.Numerics.Vector3 in the signatures; nothing throws; safe from the UI thread: reads
-// the last published view (AirCombatApi.Latest), and a launch is queued to the next tick (AirSystem.Inputs). World units, 10 to the metre.
+// the last published view (FoundryApi.Latest), and a launch is queued to the next tick (AirSystem.Inputs). World units, 10 to the metre.
 using System.Collections.Concurrent;
 using System.Numerics;
 
@@ -17,7 +17,7 @@ public static class MissileApi
     static readonly ConcurrentDictionary<int, (int Silo, Vector3 Target)> s_pending = new();
     static int s_nextId;
 
-    static AirView? View => AirCombatApi.Latest;
+    static AirView? View => FoundryApi.Latest;
 
     /// <summary>Launches the published view already has (or refused) leave the pending list.</summary>
     static void Prune()

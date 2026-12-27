@@ -7,6 +7,7 @@ using System.Collections.Concurrent;
 using System.Linq.Expressions;
 using System.Numerics;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
 using Meitou.Data.Characters;
@@ -39,6 +40,10 @@ public static class CarbineAimPose
     static FieldInfo? s_rendererLayers, s_liveAsset, s_liveBones, s_liveKey, s_liveLayerStart, s_liveLayerCount;
     static FieldInfo? s_assetRig, s_assetShape;
     static Func<object, long>? s_keyOf;
+
+    /// <summary>0.17.45: Meitou 0.46.0 dropped the frame's shared layer array; a private LayersOf(in Live) builds one character's layers in a per-thread list.</summary>
+    delegate ReadOnlySpan<ActiveLayer> LayersOfFn(object renderer, object liveBoxed);
+    static LayersOfFn? s_layersOf;
     static long s_exceptions;
     static bool s_leafLinkTried;
 
@@ -49,8 +54,11 @@ public static class CarbineAimPose
     }
 
     public static bool IsBound => s_characterRenderer is not null && s_liveType is not null && s_charStateType is not null
-                                  && s_liveBones is not null && s_liveKey is not null && s_rendererLayers is not null
-                                  && s_liveLayerStart is not null && s_liveLayerCount is not null && s_assetRig is not null;
+                                  && s_liveBones is not null && s_liveKey is not null && s_assetRig is not null
+                                  && (s_layersOf is not null || HasLayerArray);
+
+    /// <summary>Meitou up to 0.45: the layers are a slice of CharacterRenderer._layers.</summary>
+    static bool HasLayerArray => s_rendererLayers is not null && s_liveLayerStart is not null && s_liveLayerCount is not null;
 
     /// <summary>True while procedural ADS aim pitch is writing an upright <c>Live.Bones</c> pose for this draw key (for LEAF / ActiveRagdollApi).</summary>
     public static bool IsActive(long drawKeyMasked) => s_published.ContainsKey(drawKeyMasked & KeyMask);
@@ -171,6 +179,36 @@ public static class CarbineAimPose
             s_assetRig = AccessTools.Field(s_liveAsset.FieldType, "Rig");
             s_assetShape = AccessTools.Field(s_liveAsset.FieldType, "Shape");
         }
+        if (!HasLayerArray) s_layersOf = BindLayersOf();
+    }
+
+    /// <summary>A span cannot come back through MethodInfo.Invoke, so a small dynamic method unboxes the Live and makes the call.</summary>
+    static LayersOfFn? BindLayersOf()
+    {
+        var m = s_characterRenderer!.GetMethod("LayersOf", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public, null, [s_liveType!.MakeByRefType()], null);
+        if (m is null || m.ReturnType != typeof(ReadOnlySpan<ActiveLayer>)) return null;
+        var d = new DynamicMethod("PzaLayersOf", typeof(ReadOnlySpan<ActiveLayer>), [typeof(object), typeof(object)], typeof(CarbineAimPose).Module, skipVisibility: true);
+        var il = d.GetILGenerator();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Castclass, s_characterRenderer);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Unbox, s_liveType);
+        il.Emit(OpCodes.Call, m);
+        il.Emit(OpCodes.Ret);
+        return d.CreateDelegate<LayersOfFn>();
+    }
+
+    /// <summary>The character's animation layers this frame; false when the array and the slice disagree. The span holds until this thread's next call.</summary>
+    internal static bool TryLayers(object renderer, object liveBoxed, out ReadOnlySpan<ActiveLayer> span)
+    {
+        span = default;
+        if (s_layersOf is { } layersOf) { span = layersOf(renderer, liveBoxed); return true; }
+        if (s_rendererLayers?.GetValue(renderer) is not ActiveLayer[] layers) return false;
+        int start = (int)s_liveLayerStart!.GetValue(liveBoxed)!;
+        int count = (int)s_liveLayerCount!.GetValue(liveBoxed)!;
+        if (start < 0 || count < 0 || start + count > layers.Length) return false;
+        span = layers.AsSpan(start, count);
+        return true;
     }
 
     static long KeyOf(object liveBoxed)
@@ -211,11 +249,7 @@ public static class CarbineAimPose
 
             var asset = s_liveAsset?.GetValue(liveBoxed);
             if (asset is null || s_assetRig?.GetValue(asset) is not SkeletonRig skelRig) return;
-            if (s_rendererLayers?.GetValue(__instance) is not ActiveLayer[] layers) return;
-
-            int layerStart = (int)s_liveLayerStart!.GetValue(liveBoxed)!;
-            int layerCount = (int)s_liveLayerCount!.GetValue(liveBoxed)!;
-            if (layerStart < 0 || layerCount < 0 || layerStart + layerCount > layers.Length) return;
+            if (!TryLayers(__instance, liveBoxed, out var layers)) return;
 
             var shape = s_assetShape?.GetValue(asset) as BodyShapeData;
             int[] handles = ChainHandlesOf(skelRig);
@@ -231,7 +265,7 @@ public static class CarbineAimPose
             try
             {
                 // Sample with pitch=(0,0) so we replace Meitou's flat/clamped crossbow HeadPitch with our full procedural arc.
-                scratch.PoseDerived(shape, layers.AsSpan(layerStart, layerCount), overrides: null, pitch: (0f, 0f));
+                scratch.PoseDerived(shape, layers, overrides: null, pitch: (0f, 0f));
                 for (int i = 0; i < handles.Length; i++)
                 {
                     int h = handles[i];

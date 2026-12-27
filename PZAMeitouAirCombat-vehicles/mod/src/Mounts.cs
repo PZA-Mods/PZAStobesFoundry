@@ -29,7 +29,7 @@ public readonly record struct MountView(int Id, Vector3 At, float Yaw, Vector3 A
     /// <summary>The barrels' aim now (yaw in the character's facing convention, pitch above the horizon), radians.</summary>
     public float AimYaw { get; init; }
     public float Pitch { get; init; }
-    /// <summary>A player (AirCombatApi.Aim) holds the aim this tick.</summary>
+    /// <summary>A player (FoundryApi.Aim) holds the aim this tick.</summary>
     public bool Held { get; init; }
     /// <summary>The predicted burst point on the current target (C3 / C10 lead), when there is one.</summary>
     public Vector3 Lead { get; init; }
@@ -43,13 +43,17 @@ public readonly record struct MountView(int Id, Vector3 At, float Yaw, Vector3 A
     public CharacterId Hauler { get; init; }
     /// <summary>0.17.18: the VehicleFramework vehicle it rides (0: none).</summary>
     public int Vehicle { get; init; }
+    /// <summary>0.29.0: a turret the player built on a wall (Mounts.WallRecord): the game draws and mans it.</summary>
+    public bool OnWall { get; init; }
+    /// <summary>The small flak (AirFrame.VehicleFlakScale): on a vehicle or a wall.</summary>
+    public bool Small => Vehicle > 0 || OnWall;
     public long FiredTick { get; init; } = -1;
     /// <summary>The point an artillery piece is ordered to shell (HasSpot), else none.</summary>
     public Vector3 Spot { get; init; }
     public bool HasSpot { get; init; }
 }
 
-/// <summary>A player's hand on a mount (AirCombatApi): aim for a while, fire once, or leave.</summary>
+/// <summary>A player's hand on a mount (FoundryApi): aim for a while, fire once, or leave.</summary>
 public readonly record struct MountAsk(string Kind, int Mount, float Yaw, float Pitch, CharacterId Who);
 
 public sealed class Mounts
@@ -59,7 +63,7 @@ public sealed class Mounts
     /// <summary>Range u (120 m), a flyer's least height over the ground u, the least burst chance to fire, seconds between shots, the muzzle height.</summary>
     public const float Range = 1800f, FlyHeight = 60f, MinChance = 0.15f, Reload = 0.3f, Muzzle = FlakRig.Trunnion, Seat = 11f;   // Muzzle: the trunnion over the floor, Seat: behind it (the Meshy model, tools/art/build_flak.py)
     public const int MaxMounts = 32;
-    /// <summary>0.12.3: how far over the published pivot (AirCombatApi.MountPose) a player's Gun view looks from, u: WASD's GunRules.Lift.</summary>
+    /// <summary>0.12.3: how far over the published pivot (FoundryApi.MountPose) a player's Gun view looks from, u: WASD's GunRules.Lift.</summary>
     public const float SightLift = 4f;
     /// <summary>0.12.3: how far under the sight's ground point a hand shot aims, u (so it meets the ground there, not skims a crest).</summary>
     public const float SightSink = 0.5f;
@@ -104,17 +108,22 @@ public sealed class Mounts
         public Vector3 VehicleVel, VehicleWas = new(float.NaN);
         /// <summary>0.17.41: true when a non-player NPC autonomously manned this gun during combat; tracks idle time before standing down.</summary>
         public bool AutoNpc;
+        /// <summary>0.29.0: the player-built turret (a building of WallRecord) this gun is, by its site id (null: not one). The game places it on
+        /// its turret spots, draws it and mans it; this mod aims and fires. Turn: the barrels' yaw from the building's, without a jump at 180 degrees.</summary>
+        public string? Site;
+        public float Turn;
+        public bool Small => Vehicle > 0 || Site is not null;
         public float NpcIdle;
     }
 
-    /// <summary>0.17.18: AirCombatApi.AttachMount: a gun of <paramref name="kind"/> on vehicle <paramref name="vehicle"/>'s seat
+    /// <summary>0.17.18: FoundryApi.AttachMount: a gun of <paramref name="kind"/> on vehicle <paramref name="vehicle"/>'s seat
     /// <paramref name="seat"/> at <paramref name="offset"/> (its local frame), facing <paramref name="localYaw"/>. The same vehicle and
     /// seat again return the gun already there. Its place comes with the next step. The mount's id; 0 when refused.</summary>
     public int Attach(GunKind kind, int vehicle, int seat, Vector3 offset, float localYaw, Action<string> note, World? world = null, AirSystem? air = null)
     {
         if (vehicle <= 0 || seat < 0 || !AirMath.Ok(offset) || !float.IsFinite(localYaw)) { Counters.Add("vmount.refused"); return 0; }
         if (_mounts.Find(o => o.Vehicle == vehicle && o.Seat == seat) is { } already) return already.Id;
-        if (_mounts.Count >= MaxMounts) { Counters.Add("vmount.refused_cap"); return 0; }
+        if (_mounts.Count(o => o.Site is null) >= MaxMounts) { Counters.Add("vmount.refused_cap"); return 0; }
         var m = new Mount { Id = ++_next, Kind = kind, Vehicle = vehicle, Seat = seat, Offset = offset, LocalYaw = localYaw, At = new Vector3(float.NaN) };
         (m.Pitch, m.AimYaw) = (kind == GunKind.Flak ? 0.6f : 0.1f, 0f);
         _mounts.Add(m);
@@ -124,7 +133,7 @@ public sealed class Mounts
         return m.Id;
     }
 
-    /// <summary>0.17.18: AirCombatApi.DetachMount: the gun leaves its vehicle (and the world). False when it is not a vehicle's gun.</summary>
+    /// <summary>0.17.18: FoundryApi.DetachMount: the gun leaves its vehicle (and the world). False when it is not a vehicle's gun.</summary>
     public bool Detach(int id, Action<string> note)
     {
         if (Find(id) is not { Vehicle: > 0 } m) return false;
@@ -159,6 +168,81 @@ public sealed class Mounts
         else m.Gunner = CharacterId.None;
         return true;
     }
+
+    #region Wall turrets (0.29.0)
+
+    /// <summary>The BUILDING "Twin Flak Turret" (tools/kmod Pdw.cs), a turret of the game's own kind: it snaps to walls, towers and roofs. Its record
+    /// has a range of next to nothing, so the game's own turret code never fires a harpoon from it.</summary>
+    public const string WallRecord = "12-PZAStobesFoundry.mod";
+    /// <summary>The gun's floor over the building's foot, u (its pedestal; tools/art/build_wall_flak.py RISE), and wall guns at most.</summary>
+    public const float WallRise = 3.5f;
+    public const int MaxWallGuns = 64;
+    const int WallScan = 10;
+
+    /// <summary>Every WallScan ticks: a gun for each finished wall turret that has none yet.</summary>
+    void FindWallGuns(World world, Action<string> note)
+    {
+        if (world.Tick % WallScan != 0) return;
+        foreach (var site in world.Buildings.All)
+        {
+            if (site.Record != WallRecord || !site.Complete || site.Destroyed || _mounts.Any(m => m.Site == site.Id)) continue;
+            if (_mounts.Count(m => m.Site is not null) >= MaxWallGuns) { Counters.Add("wall_gun.refused_cap"); return; }
+            var m = new Mount { Id = ++_next, Kind = GunKind.Flak, Site = site.Id, Pitch = 0.3f };
+            Stand(m, site);
+            (m.AimYaw, m.Aim) = (m.Yaw, MountAim.Dir(m.Yaw, m.Pitch));
+            _mounts.Add(m);
+            Counters.Add("wall_gun.found");
+            note($"wall flak {m.Id}: on turret {site.Id} at {AirSystem.V(m.At)}");
+        }
+    }
+
+    static void Stand(Mount m, global::Meitou.Simulation.Construction.BuildSite site) =>
+        (m.At, m.Yaw) = (site.Position + Vector3.Transform(new Vector3(0, WallRise, 0), site.Rotation), global::Meitou.Data.World.TownBuildings.YawOf(site.Rotation));
+
+    /// <summary>A wall turret this tick: where its building stands, its gunner whoever the game has at it. False when the building is gone.</summary>
+    static bool OnWall(World world, Mount m, Dictionary<string, int> gunners)
+    {
+        if (world.Buildings.Find(m.Site!) is not { Complete: true, Destroyed: false } site) return false;
+        Stand(m, site);
+        var was = m.Gunner;
+        m.Gunner = gunners.TryGetValue(m.Site!, out int slot) ? world.Characters.IdOf(slot) : CharacterId.None;
+        if (m.Gunner == was) return true;
+        Counters.Add(m.Gunner.IsNone ? "wall_gun.left" : "wall_gun.manned");
+        (m.Target, m.Lead, m.HoldUntil, m.FireAsk) = (null, null, -1, false);
+        return true;
+    }
+
+    /// <summary>Who mans which of the game's turrets now, by the turret's key.</summary>
+    static Dictionary<string, int> Gunners(World world)
+    {
+        var at = new Dictionary<string, int>(StringComparer.Ordinal);
+        var table = world.Characters;
+        for (int s = 0; s < table.HighWater; s++)
+            if (table.Next[s].Alive && table.Cold(s) is { Gunning: { } key }) at.TryAdd(key, s);
+        return at;
+    }
+
+    /// <summary>The angles the game shows a wall turret's parts at (yaw from its building, then pitch: down is positive), by site id; and its aim.</summary>
+    internal static volatile IReadOnlyDictionary<string, (float[] Angles, Vector3 Aim)> WallAngles = new Dictionary<string, (float[], Vector3)>();
+
+    void ShowWallGuns()
+    {
+        if (!_mounts.Any(m => m.Site is not null))
+        {
+            if (WallAngles.Count > 0) WallAngles = new Dictionary<string, (float[], Vector3)>();
+            return;
+        }
+        var shown = new Dictionary<string, (float[], Vector3)>(StringComparer.Ordinal);
+        foreach (var m in _mounts)
+        {
+            if (m.Site is null) continue;
+            m.Turn = MountAim.Unwrap(m.Turn, m.AimYaw - m.Yaw);
+            shown[m.Site] = ([m.Turn, -m.Pitch], m.At + m.Aim * 500f);
+        }
+        WallAngles = shown;
+    }
+
+    #endregion
 
     /// <summary>Ticks a player's Aim holds the gun without being renewed (WASD calls it every tick), then the auto aim takes over again.</summary>
     public const int HoldTicks = 30;
@@ -258,6 +342,13 @@ public sealed class Mounts
                 note($"{c.Ask} refused: {Name(vm.Kind)} {vm.Id} rides vehicle {vm.Vehicle}: its gunner is whoever sits in its seat");
                 Say(true, "This gun rides a vehicle: put someone in its gunner's seat.", []);
                 break;
+            case "man" or "leave" or "remove" or "job" or "lift" or "setdown" when Find(c.Mount) is { Site: not null } wm:
+                note($"{c.Ask} refused: gun {wm.Id} is the wall turret {wm.Site}: the game mans and dismantles it");
+                Say(true, "This gun is a turret you built: man it and take it down as you would a harpoon turret.", []);
+                break;
+            case "testcage":   // our own test runs only (AirConsole.Testing): marked as the game marks someone in a cage
+                if (world.Characters.TryResolveNext(c.Gunner, out int caged)) world.Characters.Cold(caged)!.InSomething = global::Meitou.Simulation.Locks.HeldState.Imprisoned;
+                break;
             case "man": Man(world, c, note); break;
             case "leave": if (Find(c.Mount) is { } m) { Unassign(world, m.Id, m.Gunner); Leave(world, m, "ordered off", note); } break;
             case "spot": SpotOrder(world, c, note); break;
@@ -290,10 +381,11 @@ public sealed class Mounts
     {
         var at = c.At;
         if (float.IsNaN(at.Y)) at.Y = world.Walkability.GroundHeight(at.X, at.Z, 100000f);
-        if (!AirMath.Ok(at) || _mounts.Count >= MaxMounts)
+        int placed = _mounts.Count(o => o.Site is null);
+        if (!AirMath.Ok(at) || placed >= MaxMounts)
         {
-            note("mount refused: " + (_mounts.Count >= MaxMounts ? "too many" : "no ground there"));
-            Say(true, _mounts.Count >= MaxMounts ? "Too many guns placed already." : "No ground there to place a gun.", []);
+            note("mount refused: " + (placed >= MaxMounts ? "too many" : "no ground there"));
+            Say(true, placed >= MaxMounts ? "Too many guns placed already." : "No ground there to place a gun.", []);
             return;
         }
         float yaw = float.IsFinite(c.Yaw) ? c.Yaw : 0;
@@ -343,6 +435,7 @@ public sealed class Mounts
         {
             if (cold.ModHold?.By == CarrierOf(m.Id)) cold.ModHold = null;
             if (cold.CarriedTurret?.Key == TurretKey(m.Id)) cold.CarriedTurret = null;
+            if (m.Site is not null) global::Meitou.Simulation.Ai.TaskStart.Stand(world.Characters, slot);   // off the game's own turret
             var stand = m.At + Back(m.Yaw) * (Seat + 6f);
             if (cold.CentreOfMovement is not null) cold.CentreOfMovement = stand;
             if (cold.HoldPoint is not null) cold.HoldPoint = stand;
@@ -545,7 +638,7 @@ public sealed class Mounts
 
     #endregion
 
-    /// <summary>A player's ask (AirCombatApi, drained in AirSystem.Inputs): Aim renews the hold, Fire asks one shot, Leave lets the gunner go.</summary>
+    /// <summary>A player's ask (FoundryApi, drained in AirSystem.Inputs): Aim renews the hold, Fire asks one shot, Leave lets the gunner go.</summary>
     public void Ask(World world, MountAsk a, Action<string> note)
     {
         if (a.Kind == "leave")
@@ -582,11 +675,18 @@ public sealed class Mounts
         // 0.17.18: a vehicle's gun goes with its vehicle, gone or destroyed
         int dropped = _mounts.RemoveAll(m => m.Vehicle > 0 && !Ride(world, m, air, dt));
         if (dropped > 0) { Counters.Add("vmount.vehicle_gone"); note($"{dropped} gun(s) left the world with their vehicle"); }
+        FindWallGuns(world, note);
+        if (_mounts.Any(m => m.Site is not null))
+        {
+            var gunners = Gunners(world);
+            int gone = _mounts.RemoveAll(m => m.Site is not null && !OnWall(world, m, gunners));
+            if (gone > 0) { Counters.Add("wall_gun.gone"); note($"{gone} wall flak gone with the building"); }
+        }
         foreach (var m in _mounts)
         {
             if (m.Kind == GunKind.Rocket) Magazine.Step(ref m.Ammo, ref m.Reload, dt);
             else m.Reload = MathF.Max(0f, m.Reload - dt);
-            if (m.Vehicle > 0)
+            if (m.Small)
             {
                 // its gunner is the seat's rider (Ride); the crew rules, the hold and the carried turret are VehicleFramework's
                 if (m.Gunner.IsNone || !world.Characters.TryResolveNext(m.Gunner, out int vs) || world.Characters.Cold(vs) is not { } vc) continue;
@@ -601,6 +701,7 @@ public sealed class Mounts
                 var vmuzzle = m.At + new Vector3(0, Muzzle * vscale, 0) + new Vector3(MathF.Cos(m.AimYaw), 0, -MathF.Sin(m.AimYaw)) * ((m.Fired % 2 == 0 ? 3f : -3f) * vscale);
                 if (Hand(world, m)) Held(world, m, vc, vs, vmuzzle, air, fireAlong, fire);
                 else Auto(world, m, vc, vs, vmuzzle, air, fire);
+                if (m.Site is not null) world.Characters.Next[vs].Yaw = m.AimYaw;   // the game turns its gunner along its own (still) barrel
                 continue;
             }
             if (!m.Hauler.IsNone) { Haul(world, m, note); continue; }
@@ -670,17 +771,18 @@ public sealed class Mounts
             if (Hand(world, m)) Held(world, m, cold, slot, muzzle, air, fireAlong, fire);
             else Auto(world, m, cold, slot, muzzle, air, fire);
         }
+        ShowWallGuns();
     }
 
     static bool Hand(World world, Mount m) => Gunnery.PlayerHasGun(world.Tick <= m.HoldUntil, m.ByJob, world.Tick, m.LastAsk);
 
     /// <summary>A player holds the gun: the barrels follow the held angles, the target is the flyer nearest the aim line, a shot only when asked.</summary>
-    static void Held(World world, Mount m, CharacterCold cold, int slot, Vector3 muzzle, AirSystem air, Action<Vector3, Vector3, AimAt?, int> fireAlong,
+    void Held(World world, Mount m, CharacterCold cold, int slot, Vector3 muzzle, AirSystem air, Action<Vector3, Vector3, AimAt?, int> fireAlong,
         Action<Vector3, AimAt, int> fireLed)
     {
         (m.AimYaw, m.Pitch) = (m.HoldYaw, m.HoldPitch);
         m.Aim = MountAim.Dir(m.AimYaw, m.Pitch);
-        m.Target = Pick(world, cold.Faction, muzzle, air, out var at, out _, m.Aim);
+        m.Target = Pick(world, cold.Faction, muzzle, air, out var at, out _, m.Aim, FlakGround, m.Site is null ? 0f : Meitou.FlakGround.OwnWall);
         m.Lead = m.Target is { } t ? LeadOf(world, air, t, muzzle) : null;
         m.Chance = m.Target is null ? 0 : AirMath.BurstChance(ShellSpec.Flak.BlastRadius, ShellSpec.Flak.Spread * Vector3.Distance(at, muzzle));
         if (!m.FireAsk) return;
@@ -703,11 +805,11 @@ public sealed class Mounts
     }
 
     /// <summary>The gun on its own: the nearest flyer in range, led, a shot when the burst chance is worth it.</summary>
-    static void Auto(World world, Mount m, CharacterCold cold, int slot, Vector3 muzzle, AirSystem air, Action<Vector3, AimAt, int> fire)
+    void Auto(World world, Mount m, CharacterCold cold, int slot, Vector3 muzzle, AirSystem air, Action<Vector3, AimAt, int> fire)
     {
         if (m.FireAsk && world.Tick > m.HoldUntil) Log.Refused(HandRules.DroppedNoHold, $"a fire ask on mount {m.Id} came with no aim held (Aim must be called every tick; the gun fired on its own instead)");
         m.FireAsk = false;
-        m.Target = Pick(world, cold.Faction, muzzle, air, out var aim, out _);
+        m.Target = Pick(world, cold.Faction, muzzle, air, out var aim, out _, ground: FlakGround, ownWall: m.Site is null ? 0f : Meitou.FlakGround.OwnWall);
         if (m.Target is not { } target)
         {
             (m.Chance, m.Lead) = (0, null);
@@ -717,7 +819,7 @@ public sealed class Mounts
         var to = (m.Lead ?? aim) - muzzle;
         float range = to.Length();
         m.Aim = range > 0 ? to / range : m.Aim;
-        if (MountAim.Angles(m.Aim) is { } ang) (m.AimYaw, m.Pitch) = (ang.Yaw, Math.Clamp(ang.Pitch, MountAim.PitchMin, MountAim.PitchMax));
+        if (MountAim.Angles(m.Aim) is { } ang) (m.AimYaw, m.Pitch) = (ang.Yaw, Math.Clamp(ang.Pitch, FlakGround ? Meitou.FlakGround.PitchMin : MountAim.PitchMin, MountAim.PitchMax));
         m.Chance = AirMath.BurstChance(ShellSpec.Flak.BlastRadius, ShellSpec.Flak.Spread * range);
         if (m.Reload > 0) return;
         if (m.Chance < MinChance)
@@ -880,7 +982,7 @@ public sealed class Mounts
         (AimAt?, (Vector3, float, float, float)?) best = (null, null);
         for (int s = 0; s < table.HighWater; s++)
         {
-            if (!table.Next[s].Alive || table.Cold(s) is not { Medical: { Dead: false, Incapacitated: false } } c || c.Faction == faction) continue;
+            if (!table.Next[s].Alive || table.Cold(s) is not { Medical: { Dead: false, Incapacitated: false } } c || c.Faction == faction || !Fair(c)) continue;
             if (!air.IsEnemy(faction, c.Faction)) { Counters.Add("gun.pick.not_enemy"); continue; }
             var p = table.Next[s].Position;
             float d = Vector3.Distance(p, from);
@@ -960,7 +1062,7 @@ public sealed class Mounts
         note($"{Name(m.Kind)} {m.Id} autonomously manned by NPC c:{gunnerId.Slot}.{gunnerId.Generation} (faction {gcold.Faction})");
     }
 
-    static bool HasThreatForFaction(World world, Mount m, int faction, AirSystem air)
+    bool HasThreatForFaction(World world, Mount m, int faction, AirSystem air)
     {
         float scan = m.Kind == GunKind.Flak ? Range : 1800f;
         float scan2 = scan * scan;
@@ -968,7 +1070,7 @@ public sealed class Mounts
         {
             if (bfac == faction) continue;
             if (bfac != -2 && !bassault && !air.IsEnemy(faction, bfac)) continue;
-            if (m.Kind == GunKind.Flak && !bair) continue;
+            if (m.Kind == GunKind.Flak && !bair && !FlakGround) continue;
             if (Vector3.DistanceSquared(baim, m.At) <= scan2) return true;
         }
         var table = world.Characters;
@@ -976,7 +1078,7 @@ public sealed class Mounts
         {
             if (!table.Next[s].Alive) continue;
             var c = table.Cold(s);
-            if (c is null || c.Faction == faction || c.Medical is not { Dead: false, Incapacitated: false }) continue;
+            if (c is null || c.Faction == faction || c.Medical is not { Dead: false, Incapacitated: false } || !Fair(c)) continue;
             if (!air.IsEnemy(faction, c.Faction)) continue;
             var p = table.Next[s].Position;
             if (Vector3.DistanceSquared(p, m.At) <= scan2) return true;
@@ -992,7 +1094,7 @@ public sealed class Mounts
         {
             if (!table.Next[s].Alive) continue;
             var c = table.Cold(s);
-            if (c is null || c.Faction == faction || c.Medical is not { Dead: false, Incapacitated: false }) continue;
+            if (c is null || c.Faction == faction || c.Medical is not { Dead: false, Incapacitated: false } || !Fair(c)) continue;
             if (!air.IsEnemy(faction, c.Faction)) continue;
             if (Vector3.DistanceSquared(table.Next[s].Position, at) <= r2) return true;
         }
@@ -1021,7 +1123,7 @@ public sealed class Mounts
     }
 
     /// <summary>The nearest flyer within Range not of <paramref name="faction"/>: a character over FlyHeight above its ground, or another mod's carrier floor.</summary>
-    static AimAt? Pick(World world, int faction, Vector3 from, AirSystem air, out Vector3 at, out Vector3 vel, Vector3? along = null)
+    static AimAt? Pick(World world, int faction, Vector3 from, AirSystem air, out Vector3 at, out Vector3 vel, Vector3? along = null, bool ground = false, float ownWall = 0f)
     {
         (at, vel) = (default, default);
         AimAt? best = null;
@@ -1032,7 +1134,7 @@ public sealed class Mounts
         var walk = world.Walkability;
         for (int s = 0; s < table.HighWater; s++)
         {
-            if (!table.Next[s].Alive || table.Cold(s) is not { Medical: { Dead: false, Incapacitated: false } } c || c.Faction == faction) continue;
+            if (!table.Next[s].Alive || table.Cold(s) is not { Medical: { Dead: false, Incapacitated: false } } c || c.Faction == faction || !Fair(c)) continue;
             var p = table.Next[s].Position;
             if (Vector3.Distance(p, from) >= Range) continue;
             float d = Score(p + new Vector3(0, AirSystem.Chest, 0));
@@ -1083,6 +1185,8 @@ public sealed class Mounts
             float d = Score(f.Position);
             if (d < bestD) (best, bestD) = (AimAt.Of(f.Carrier), d);
         }
+        // 0.28.3: nothing in the air: enemies on the ground
+        if (best is null && ground) best = PickGroundFlak(world, faction, from, air, along is null ? null : Score, ownWall);
         if (best is null)
         {
             // nothing flying but birds (PZA's Wildlife): the nearest one, last choice, so a quiet flak mount shoots birds
@@ -1095,6 +1199,71 @@ public sealed class Mounts
             if (best is not null) Counters.Add("mount.bird_target");
         }
         return best is { } b && air.Target(world, b, out at, out vel) ? b : null;
+    }
+
+    /// <summary>
+    /// 0.28.3: a flak gun's target on the ground: the nearest enemy character, crewed enemy vehicle or Behemoth it has a clear line to, with no friend
+    /// or bystander inside the burst. With <paramref name="score"/> (a player's aim) the best by it, and the player answers for who stands near.
+    /// </summary>
+    static AimAt? PickGroundFlak(World world, int faction, Vector3 from, AirSystem air, Func<Vector3, float>? score, float ownWall)
+    {
+        var table = world.Characters;
+        var walk = world.Walkability;
+        var found = new List<(float D, AimAt Id, Vector3 At)>();
+        void Offer(AimAt id, Vector3 at)
+        {
+            if (!Meitou.FlakGround.Reaches(from, at, Range)) return;
+            float d = score?.Invoke(at) ?? Vector3.Distance(at, from);
+            if (d < Range) found.Add((d, id, at));
+        }
+        for (int s = 0; s < table.HighWater; s++)
+        {
+            if (!table.Next[s].Alive || table.Cold(s) is not { Medical: { Dead: false, Incapacitated: false } } c || c.Faction == faction || !Fair(c)) continue;
+            var p = table.Next[s].Position;
+            if (Vector3.Distance(p, from) < Range && air.IsEnemy(faction, c.Faction) && !Flying(walk, c, p)) Offer(AimAt.Of(table.IdOf(s)), p + new Vector3(0, AirSystem.Chest, 0));
+        }
+        foreach (var v in air.Vehicles(world))
+            if (!v.Broken && !v.Destroyed && !(v.Air && v.Above >= VehicleLink.Airborne) && CrewFaction(world, v) is { } vf && vf != faction && air.IsEnemy(faction, vf))
+                Offer(AimAt.OfVehicle(v.Id), v.Aim);
+        foreach (var (bid, baim, bfac, bair, bassault) in air.BehemothTargets())
+            if (!bair && bfac != faction && (bfac == -2 || bassault || air.IsEnemy(faction, bfac))) Offer(AimAt.OfBehemoth(bid), baim);
+        found.Sort((a, b) => a.D != b.D ? a.D.CompareTo(b.D) : string.CompareOrdinal(a.Id.ToString(), b.Id.ToString()));
+        int tries = 0;
+        foreach (var (_, id, at) in found)
+        {
+            if (score is null && Bystander(world, faction, at, air)) { Counters.Add("flak.ground.friend_near"); continue; }
+            if (tries++ >= Meitou.FlakGround.Tries) break;
+            if (!Meitou.FlakGround.Clear(from, at, walk.GroundHeight)) { Counters.Add("flak.ground.blocked_hill"); continue; }
+            var start = Meitou.FlakGround.Past(from, at, ownWall);
+            if (Walls.Hit(world, start, (at - start) * 0.97f) >= 0f) { Counters.Add("flak.ground.blocked_wall"); continue; }
+            Counters.Add("flak.ground.target");
+            return id;
+        }
+        return null;
+    }
+
+    /// <summary>Whether anyone living who is no enemy of <paramref name="faction"/> stands inside a flak burst at <paramref name="at"/>.</summary>
+    static bool Bystander(World world, int faction, Vector3 at, AirSystem air)
+    {
+        var table = world.Characters;
+        for (int s = 0; s < table.HighWater; s++)
+            if (table.Next[s].Alive && table.Cold(s) is { Medical: { Dead: false } } c && !Meitou.FlakGround.Spares(at, table.Next[s].Position)
+                && (c.Faction == faction || !air.IsEnemy(faction, c.Faction))) return true;
+        return false;
+    }
+
+    /// <summary>0.28.3: the flak guns shoot at enemies on the ground too (Settings > Mods, sent by the host as a command).</summary>
+    public bool FlakGround { get; set; } = true;
+
+    /// <summary>
+    /// 0.29.0: whether a gun may choose this character by itself: nobody locked in a cage or chained to a pole. One in a cage up on a wall counted
+    /// as flying (over FlyHeight, on no walkable surface), so a flak gun shot at prisoners (a player's report, 2026-12-24).
+    /// </summary>
+    static bool Fair(CharacterCold c)
+    {
+        if (!c.IsImprisoned) return true;
+        Counters.Add("gun.pick.prisoner");
+        return false;
     }
 
     /// <summary>
@@ -1141,7 +1310,7 @@ public sealed class Mounts
     public MountView[] Views(long tick) => [.. _mounts.Select(m => new MountView(m.Id, m.At, m.Yaw, m.Aim, m.Gunner, m.Target?.ToString() ?? "", m.Fired, m.Reload, m.Chance)
     {
         AimYaw = m.AimYaw, Pitch = m.Pitch, Held = tick <= m.HoldUntil, Lead = m.Lead ?? default, HasLead = m.Lead.HasValue,
-        Kind = m.Kind, Ammo = m.Ammo, ByJob = m.ByJob, Hauler = m.Hauler, Vehicle = m.Vehicle, FiredTick = m.FiredTick, Spot = m.Spot ?? default, HasSpot = m.Spot.HasValue,
+        Kind = m.Kind, Ammo = m.Ammo, ByJob = m.ByJob, Hauler = m.Hauler, Vehicle = m.Vehicle, OnWall = m.Site is not null, FiredTick = m.FiredTick, Spot = m.Spot ?? default, HasSpot = m.Spot.HasValue,
     })];
 
     public void Hash(ref StateHasher h)
@@ -1151,7 +1320,7 @@ public sealed class Mounts
         foreach (var m in _mounts)
         {
             h.Add(m.Id); h.Add(m.At); h.Add(m.Yaw); h.Add(m.Gunner); h.Add(m.Reload); h.Add(m.Fired); h.Add(m.Target?.Key ?? 0);
-            h.Add(m.Vehicle); h.Add(m.Seat);
+            h.Add(m.Vehicle); h.Add(m.Seat); h.Add(m.Site is not null);
             h.Add(m.AimYaw); h.Add(m.Pitch); h.Add(m.HoldYaw); h.Add(m.HoldPitch); h.Add(m.HoldUntil); h.Add(m.FireAsk);
             h.Add((int)m.Kind); h.Add(m.Ammo); h.Add(m.ByJob); h.Add(m.LastAsk); h.Add(m.Hauler); h.Add(m.Fetcher); h.Add(m.FetchTick); h.Add(m.SetDownAt.HasValue); h.Add(m.SetDownAt ?? default); h.Add(m.FiredTick); h.Add(m.Spot.HasValue); h.Add(m.Spot ?? default); h.Add(m.Holding);
         }
@@ -1164,7 +1333,7 @@ public sealed class Mounts
         w.Write(4);
         w.Write(_next);
         // 0.17.18: a vehicle's gun is not saved: the vehicle's id changes with a load, and Motor Pool attaches it again
-        var kept = _mounts.Where(m => m.Vehicle == 0).ToList();
+        var kept = _mounts.Where(m => !m.Small).ToList();   // nor a wall turret: its building is saved by the game
         w.Write(kept.Count);
         foreach (var m in kept)
         {

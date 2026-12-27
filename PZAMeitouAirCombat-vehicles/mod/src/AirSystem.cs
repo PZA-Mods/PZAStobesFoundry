@@ -87,7 +87,7 @@ public sealed record FlierCommand(CharacterId Id, bool On, float Radius = 300f, 
 public readonly record struct Dot(int Id, Vector3 Position, Vector3 Velocity, byte Kind)
 {
     /// <summary>0.5.1: fired by the player's own hand (the shell camera follows only these, ShellCamCore): a gun the player aims
-    /// (AirCombatApi.Aim / Fire), a spot the player chose, a console shot from the leader. A gun firing on its own is not, whoever crews it.</summary>
+    /// (FoundryApi.Aim / Fire), a spot the player chose, a console shot from the leader. A gun firing on its own is not, whoever crews it.</summary>
     public bool Player { get; init; }
     /// <summary>0.5.1: game seconds until it bursts or lands (ShellCamCore.Eta: its timer, the ground along its arc, its life; a rocket: its
     /// closing on the target); NaN = not known. Worked out only for the player's own shots.</summary>
@@ -116,6 +116,8 @@ public sealed record AirView(long Tick, Dot[] Dots, Fx[] Fx, string[] Report, st
     /// <summary>0.17.16: the chemical warhead's poison clouds.</summary>
     public GasView[] Gas { get; init; } = [];
     public SmokeView[] Smokes { get; init; } = [];
+    /// <summary>0.24.0: white phosphorus: carrier shells, falling pieces and burning patches.</summary>
+    public WpView[] Wp { get; init; } = [];
     public RailSegView[] RailSegs { get; init; } = [];
     public RailCarView[] RailCars { get; init; } = [];
     public FractureChunkView[] FractureChunks { get; init; } = [];
@@ -137,8 +139,12 @@ public sealed record AirView(long Tick, Dot[] Dots, Fx[] Fx, string[] Report, st
     public EyeView Eye { get; init; } = EyeView.Empty;
     public BallisticView[] Ballistics { get; init; } = [];
     public int PlayerFaction { get; init; } = -1;
+    /// <summary>0.30.0: everyone who sits in a VehicleFramework vehicle.</summary>
+    public CharacterId[] Riders { get; init; } = [];
     /// <summary>0.10.0: blasts bring down player-built buildings (the host asserts its setting against this).</summary>
     public bool BuildingDamage { get; init; } = true;
+    /// <summary>0.28.3: flak guns shoot at ground targets too (the host asserts its setting against this).</summary>
+    public bool FlakGround { get; init; } = true;
     /// <summary>0.11.0: blasts bring down town buildings too (experimental; the host asserts its setting against this).</summary>
     public bool TownDamage { get; init; }
     /// <summary>0.9.2: the latest bodies that felt a blast (numbered; the host hands each new one to the active ragdoll once).</summary>
@@ -151,6 +157,8 @@ public sealed record AirView(long Tick, Dot[] Dots, Fx[] Fx, string[] Report, st
     public CarbineView[] Carbines { get; init; } = [];
     /// <summary>0.17.30: persistent ground impact craters (world position, radius, age, seed).</summary>
     public CraterView[] Craters { get; init; } = [];
+    /// <summary>0.30.0: every death so far by cause and side (KillBook.View).</summary>
+    public long[] Kills { get; init; } = [];
     /// <summary>Player-built site footprints (X, Z, InnerFlatR, OuterFeatherR) near fresh craters so TerrainCarver doesn't float them.</summary>
     public Vector4[] BuildProtectors { get; init; } = [];
     /// <summary>0.14.1: the town buildings the guns have hurt: key, where (their middle), condition 0..1 (the frame's smoke by how bad it is).</summary>
@@ -158,8 +166,38 @@ public sealed record AirView(long Tick, Dot[] Dots, Fx[] Fx, string[] Report, st
 }
 
 public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, global::Meitou.Modding.IModSaveData,
-    global::Meitou.Simulation.Ai.IChooserOwner, global::Meitou.Simulation.Ai.IJobSource, global::Meitou.Simulation.Combat.ICombatHitObserver
+    global::Meitou.Simulation.Ai.IChooserOwner, global::Meitou.Simulation.Ai.IJobSource, global::Meitou.Simulation.Combat.ICombatHitObserver,
+    global::Meitou.Simulation.Bodies.ICharacterDeathObserver
 {
+    // ---- 0.30.0: the kill count (KillBook)
+
+    readonly KillBook _kills = new();
+    /// <summary>The shots Stobe fired himself (his rockets, field gun and flak): their kills are his, not the guns'.</summary>
+    readonly HashSet<int> _stobeShots = [];
+
+    static KillSide SideOf(CharacterCold c) => KillBook.SideOf(global::Meitou.Simulation.Factions.SquadRegistry.IsAnimal(c),
+        c.InSomething == global::Meitou.Simulation.Locks.HeldState.Imprisoned || c.Shackles is not null || c.SlaveState == 1,
+        c.InCombat, c.Fighter is { } f && (!f.Unarmed || f.Crossbow is not null));
+
+    /// <summary>A Foundry weapon is about to wound this one (alive).</summary>
+    internal void Wounding(World world, int slot, KillCause cause)
+    {
+        if (world.Characters.Cold(slot) is { } cold) _kills.Wounded(Rng.Key(world.Characters.IdOf(slot)), cause, SideOf(cold), world.Tick);
+    }
+
+    public void Died(World world, in global::Meitou.Simulation.Bodies.CharacterDeath death)
+    {
+        var table = world.Characters;
+        bool byCarbine = !death.Killer.IsNone && table.TryResolveNext(death.Killer, out int k) && table.Cold(k)?.Fighter?.Crossbow?.Data.StringId == Carbines.CrossbowId;
+        // a member of an unloaded platoon is no character: it died in a fight, so it counts as a combatant (or an animal, by its record)
+        bool here = !death.Victim.IsNone && table.TryResolveNext(death.Victim, out int v) && table.Cold(v) is not null;
+        var side = here && table.TryResolveNext(death.Victim, out v) ? SideOf(table.Cold(v)!) : AnimalRecord(death.Record) ? KillSide.Animal : KillSide.Combatant;
+        var (cause, as_) = _kills.Died(death.Victim.IsNone ? 0UL : Rng.Key(death.Victim), side, (int)death.Site, byCarbine, world.Tick);
+        Counters.Add("kills." + cause.ToString().ToLowerInvariant() + "." + as_.ToString().ToLowerInvariant());
+    }
+
+    bool AnimalRecord(string id) => id.Length > 0 && _data.Db.Find(id) is { } r && r.Type == global::Meitou.Data.Fcs.FcsRecordType.AnimalCharacter;
+
     // 0.17.38: the Scrap Carbine's landed hits this tick (ICombatHitObserver, run in CombatSystem.Schedule before every SlowWorld); the gore is
     // done in SlowWorld (the callback must not change the world), and the list is empty again at the tick's end
     readonly List<global::Meitou.Simulation.Combat.CombatHit> _carbineHits = [];
@@ -239,6 +277,8 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
     void CarbineGore(World world)
     {
         if (_carbineHits.Count == 0) return;
+        foreach (var h in _carbineHits)
+            if (world.Characters.TryResolveNext(h.Victim, out int hs) && world.Characters.Cold(hs)?.Medical is { Dead: false }) Wounding(world, hs, KillCause.Carbine);
         var tune = AirSettings.Now.Carbine;
         bool may = _data.Bodies.Options.Dismemberment != global::Meitou.Simulation.Bodies.Dismemberment.Never;
         foreach (var hit in _carbineHits)
@@ -337,6 +377,7 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
     readonly OrbitalEye _eye = new();        // "The Eye": Helldivers-style orbital strikes & stratagem beacons
     readonly Drones _drones = new();   // 0.17.14: loitering drones and their guided missiles
     readonly GasClouds _gas = new();   // 0.17.16: the chemical warhead's poison clouds
+    readonly Phosphorus _wp = new();   // 0.24.0: white phosphorus
     readonly SmokeClouds _smokes = new();   // 0.17.42: guerilla smoke grenades (white/red/green)
     readonly Raillines _rail = new();   // 0.17.43: wasteland raillines & armored trains
     readonly Skirmish _skirmish = new();   // 0.17.44: combined-arms UC vs HN mechanized skirmish spawner
@@ -372,11 +413,12 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
     public void Inputs(World world, IReadOnlyList<SimCommand> commands)
     {
         // 0.17.12: switched off (admin "air off"), the asks are taken and dropped (counted), so nothing piles up
-        while (AirCombatApi.TakeAsk(out var ask)) if (_on) _mounts.Ask(world, ask, Note); else Counters.Add("admin.off_dropped");
+        while (FoundryApi.TakeAsk(out var ask)) if (_on) _mounts.Ask(world, ask, Note); else Counters.Add("admin.off_dropped");
         while (MissileApi.TakeLaunch(out var la)) if (_on) _silos.Command(world, new SiloCommand("launch", la.Silo, la.Target, Missile: la.Id) { Tick = world.Tick, Gas = la.Gas, Mirv = la.Mirv }, () => ++_nextShot, Note); else Counters.Add("admin.off_dropped");   // 0.17.0
-        while (AirCombatApi.TakeVestAsk(out var wearer)) if (_on) _charges.Command(world, new ChargeCommand("vest") { Carrier = wearer, Tick = world.Tick }, Note); else Counters.Add("admin.off_dropped");   // 0.16.0
-        while (AirCombatApi.TakeCarbineAsk(out var ca)) if (_on) _carbines.Ask(world, ca, Note, Fx, Say, (a0, a1, dmg, w) => _behemoths.ApplyRayHit(world, a0, a1, dmg, w, Note, Fx, (ba, br, bd, bw, bfx) => Blast(world, ba, br, bd, bw, -1, bfx, VehicleScale, br * 1.5f))); else Counters.Add("admin.off_dropped");   // 0.14.0: the Scrap Carbine by hand
-        while (AirCombatApi.TakeBehemothAsk(out var bc)) if (_on) _behemoths.Command(world, bc with { Tick = world.Tick }, Note, Fx, (a, r, d, w, f) => Blast(world, a, r, d, w, -1, f, VehicleScale, r * 1.5f)); else Counters.Add("admin.off_dropped");   // 0.17.43: WASD radial + crosshair Stobe weapon fire
+        if (FoundryApi.TakeDetonateAll() && _on) _charges.Command(world, new ChargeCommand("detonate") { Tick = world.Tick }, Note);   // 0.30.0
+        while (FoundryApi.TakeVestAsk(out var wearer)) if (_on) _charges.Command(world, new ChargeCommand("vest") { Carrier = wearer, Tick = world.Tick }, Note); else Counters.Add("admin.off_dropped");   // 0.16.0
+        while (FoundryApi.TakeCarbineAsk(out var ca)) if (_on) _carbines.Ask(world, ca, Note, Fx, Say, (a0, a1, dmg, w) => _behemoths.ApplyRayHit(world, a0, a1, dmg, w, Note, Fx, (ba, br, bd, bw, bfx) => Blast(world, ba, br, bd, bw, -1, bfx, VehicleScale, br * 1.5f))); else Counters.Add("admin.off_dropped");   // 0.14.0: the Scrap Carbine by hand
+        while (FoundryApi.TakeBehemothAsk(out var bc)) if (_on) _behemoths.Command(world, bc with { Tick = world.Tick }, Note, Fx, (a, r, d, w, f) => Blast(world, a, r, d, w, -1, f, VehicleScale, r * 1.5f)); else Counters.Add("admin.off_dropped");   // 0.17.43: WASD radial + crosshair Stobe weapon fire
         foreach (var c in commands)
         {
             if (c is AirAdmin admin) { RunAdmin(world, admin); continue; }
@@ -398,6 +440,10 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
                     _town.MissileRuins = mr.Charge != 0;
                     Note($"missile aftermath: ruins {(_town.MissileRuins ? "on" : "off")}");
                     break;
+                case ChargeCommand { Ask: "flakground" } fg:   // 0.28.3
+                    _mounts.FlakGround = fg.Charge != 0;
+                    Note($"flak guns: {(_mounts.FlakGround ? "air and ground targets" : "air targets only")}");
+                    break;
                 case ChargeCommand { Ask: "town" } tc:
                     _town.On = tc.Charge != 0;
                     Note($"town buildings: blasts {(_town.On ? "bring them down too (experimental)" : "leave them standing")}");
@@ -412,6 +458,7 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
                 case EyeCommand ec: _eye.Command(world, ec, Note, Fx, (x, z) => GroundAt(world, x, z), town => Behemoths.FindTown(world, town)); break;
                 case RpgCommand rc: FireRpg(world, rc); break;
                 case SmokeCommand smc: _smokes.Command(world, smc, Note, Fx); break;
+                case WpCommand wpc: _wp.Command(world, wpc, Note, Fx, (x, z) => GroundAt(world, x, z)); break;
                 case RailCommand rlc: _rail.Command(world, rlc, Note, Fx, _terrain); break;
                 case SkirmishCommand skc:
                     _skirmish.Handle(world, _data, _population, _vehicleSystem, _mounts, _behemoths, skc, Note, Fx,
@@ -428,13 +475,13 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
     }
 
     /// <summary>A command that carries a setting (big charges, dead-man switch, buildings, town buildings): taken while off too.</summary>
-    static bool Setting(SimCommand c) => c is ChargeCommand { Ask: "size" or "deadman" or "buildings" or "town" or "missileruins" };
+    static bool Setting(SimCommand c) => c is ChargeCommand { Ask: "size" or "deadman" or "buildings" or "town" or "missileruins" or "flakground" };
 
-    /// <summary>0.17.18: the air system of the world last ticked (AirCombatApi.AttachMount reaches it; a server holds one world).</summary>
+    /// <summary>0.17.18: the air system of the world last ticked (FoundryApi.AttachMount reaches it; a server holds one world).</summary>
     public static AirSystem? Current { get; private set; }
     World? _world;
 
-    /// <summary>0.17.18: a gun on a vehicle's seat (AirCombatApi.AttachMount, called from another mod's serial phase); its id or 0.</summary>
+    /// <summary>0.17.18: a gun on a vehicle's seat (FoundryApi.AttachMount, called from another mod's serial phase); its id or 0.</summary>
     public int AttachMount(GunKind kind, int vehicle, int seat, Vector3 offset, float localYaw) =>
         _mounts.Attach(kind, vehicle, seat, offset, localYaw, Note, _world, this);
 
@@ -466,8 +513,8 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
         _silos.Step(dt, () => ++_nextShot, (at, radius, damage, what, fx) => Blast(world, at, radius, damage, what, -1, fx, VehicleScale, fx == 16 ? radius * 2.5f : radius * 1.5f), Fx, Note,
             at => NearestTown(world, at)!, (at, what) => _gas.Add(world, at, what, Note), (x, z) => GroundAt(world, x, z));
         _behemoths.Step(world, dt, Note, Fx,
-            (at, radius, damage, what, fx) => Blast(world, at, radius, damage, what, -1, fx, VehicleScale, radius * 1.5f),
-            (from, launch, shooter) => FireGun(world, GunSpec.Rocket, from, launch, null, shooter, true),
+            (at, radius, damage, what, fx) => Blast(world, at, radius, damage, what, -1, fx, VehicleScale, radius * fx switch { PZA.AirCombat.Meitou.Behemoths.SlamFx => PZA.AirCombat.Meitou.Behemoths.SlamReach, PZA.AirCombat.Meitou.Behemoths.PalmFx => PZA.AirCombat.Meitou.Behemoths.PalmReach, _ => 1.5f }),
+            (from, launch, shooter) => Stobes(() => FireGun(world, PZA.AirCombat.Meitou.Behemoths.RocketFor(_behemoths.RocketScale), from, launch, null, shooter, true)),
             (from, target, label) => _silos.LaunchFrom(world, from, target, () => ++_nextShot, Fx, Note, label),
             (at, radius, damage, what) =>
             {
@@ -476,11 +523,11 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
                 catch (Exception e) { _town.Fault(e); }
             },
             (at, radius, strength, down) => StumbleWave(world, at, radius, strength, down),
-            (from, launch, shooter) => FireGun(world, GunSpec.Field, from, launch, null, shooter, true),
-            (from, dir, shooter) => FireAlong(world, from, dir, null, shooter),
+            (from, launch, shooter) => Stobes(() => FireGun(world, GunSpec.Field, from, launch, null, shooter, true)),
+            (from, dir, shooter) => Stobes(() => FireAlong(world, from, dir, null, shooter)),
             IsEnemy);
         _eye.Step(world, dt, Note, Fx,
-            (at, radius, damage, what, fx) => Blast(world, at, radius, damage, what, -1, fx, VehicleScale, fx == 16 ? radius * 2.5f : radius * 1.5f),
+            (at, radius, damage, what, fx) => Blast(world, at, radius, damage, what, -1, fx, VehicleScale, fx == 16 ? radius * 2.5f : radius * 1.5f, KillCause.Eye),
             (at, radius, damage, what) =>
             {
                 _buildings.Blast(world, at, radius, damage, 2, what, Note, Fx);
@@ -489,14 +536,18 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
             },
             (at, what) => _gas.Add(world, at, what, Note),
             (x, z) => GroundAt(world, x, z));
-        _gas.Step(world);   // 0.17.16
+        _gas.Step(world, s => Wounding(world, s, KillCause.GasFire));   // 0.17.16
         _smokes.Step(dt, Fx);   // 0.17.42: guerilla smoke grenades
+        foreach (var (from, to) in _behemoths.WpShots) _wp.Launch(from, new Vector3(to.X, GroundAt(world, to.X, to.Z) + PhosphorRule.BurstHeight, to.Z), Note, Fx);
+        _behemoths.WpShots.Clear();
+        _wp.Step(world, dt, Note, Fx, (x, z) => GroundAt(world, x, z), s => Wounding(world, s, KillCause.GasFire));   // 0.24.0
         _rail.Step(world, dt, Note, Fx,
             (at, radius, damage, what, fx) => Blast(world, at, radius, damage, what, -1, fx, VehicleScale, radius * 1.5f),
             (at, radius, strength, down) => StumbleWave(world, at, radius, strength, down));
         _skirmish.Step(world, _vehicleSystem, _mounts, Note);
         _fracture.Step(world, dt);
-        _fires.Step(world);   // 0.17.22
+        _fires.Step(world, s => Wounding(world, s, KillCause.GasFire));   // 0.17.22
+        _vehicles.Read(world);   // 0.30.0: who sits in a vehicle, for the published view (AirView.Riders)
         StepShells(world, dt);
         _drones.Step(world, dt, Note, (x, z) => GroundAt(world, x, z), (at, pilot) => Blast(world, at, 50f, 40f, "a drone's crash", -1, 6, VehicleScale, 0f));   // 0.17.14
         _charges.Step(world, dt, (at, radius, damage, what, planter, big) =>
@@ -531,6 +582,7 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
         w.Write(_on);      // 0.17.12: admin "air on|off" (a save without it reads as on)
         _craters.Write(w); // 0.17.30: persistent impact craters (a save without it reads as empty)
         _behemoths.Write(w); // 0.17.41: persistent Foundry Behemoths (a save without it reads as empty)
+        _kills.Write(w);     // 0.30.0: the kill count (a save without it reads as none)
     }
 
     public void Read(Stream stream)
@@ -548,6 +600,7 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
             if (!_on) Log.Line("save: Foundry is switched off in this world (admin \"air on\" switches it back)");
             if (_craters.Read(r) is { } p6) Log.Line("save: craters " + p6 + " (what could be read is kept)");
             else if (_behemoths.Read(r) is { } p7) Log.Line("save: behemoths " + p7 + " (what could be read is kept)");
+            else if (_kills.Read(r) is { } p8) Log.Line("save: kill count " + p8 + " (starts again)");
         }
     }
 
@@ -566,6 +619,7 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
                 result = _on ? "already on" : "on: shots, guns, charges and launches work again";
                 _on = true;
                 break;
+            case "killreset": _kills.Reset(); result = "the kill count starts again"; break;   // 0.30.0: the panel's KILLS page
             case "off":
             {
                 int shots = Clear(false);
@@ -575,7 +629,7 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
             }
             case "clear":
             {
-                int shots = Clear(false), charges = _charges.Clear(), drones = _drones.Clear(), clouds = _gas.Clear() + _smokes.Clear();
+                int shots = Clear(false), charges = _charges.Clear(), drones = _drones.Clear(), clouds = _gas.Clear() + _smokes.Clear() + _wp.Clear();
                 _fires.Clear();
                 _craters.Clear();
                 result = $"{shots} shot(s) in flight, {charges} charge(s), {drones} drone(s) and {clouds} poison cloud(s) removed";
@@ -629,6 +683,7 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
         if (_charges.Big != big) { _charges.Command(null!, new ChargeCommand("size", big ? 1 : 0) { Tick = 0 }, Note); changed = true; }
         if (_charges.DeadMan != s.VestDeadMan) { _charges.Command(null!, new ChargeCommand("deadman", s.VestDeadMan ? 1 : 0) { Tick = 0 }, Note); changed = true; }
         if (_buildings.On != s.BuildingDamage) { _buildings.On = s.BuildingDamage; changed = true; }
+        if (_mounts.FlakGround != s.FlakGround) { _mounts.FlakGround = s.FlakGround; changed = true; }
         if (_town.On != s.TownDamage) { _town.On = s.TownDamage; changed = true; }
         bool ruins = s.Aftermath && s.AftermathRuins;
         if (_town.MissileRuins != ruins) { _town.MissileRuins = ruins; changed = true; }
@@ -682,13 +737,15 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
         dots = [.. dots, .. _silos.Dots()];   // 0.17.0: ballistic missiles in flight
         var craterViews = _craters.Views(world);
         var buildProtectors = CollectBuildProtectors(world, craterViews);
-        var view = new AirView(world.Tick, dots, [.. _fx], [.. _report], _flier.Describe(), _mounts.Views(world.Tick)) { Run = _run, Charges = _charges.Views(), BigCharges = _charges.Big, VestDeadMan = _charges.DeadMan, Silos = _silos.Views(), Behemoths = _behemoths.Views(), BehemothDebris = _behemoths.DebrisViews(), Eye = _eye.Snapshot(), Ballistics = _silos.Ballistics(), PlayerFaction = world.Player.Faction, BuildingDamage = _buildings.On, TownDamage = _town.On, MissileRuins = _town.MissileRuins, Enabled = _on, Drones = _drones.Views(), Gas = _gas.Views(world), Smokes = _smokes.Views(), RailSegs = _rail.SegViews(), RailCars = _rail.CarViews(), FractureChunks = _fracture.Snapshot(), SwappedBuildings = _fracture.SwappedSnapshot(), Craters = craterViews, BuildProtectors = buildProtectors, Felt = [.. _felt], Said = [.. _said], Carbines = _carbines.Views(), TownHurt = _town.Hurt() };
-        AirCombatApi.Latest = view;
+        var view = new AirView(world.Tick, dots, [.. _fx], [.. _report], _flier.Describe(), _mounts.Views(world.Tick)) { Run = _run, Charges = _charges.Views(), BigCharges = _charges.Big, VestDeadMan = _charges.DeadMan, Silos = _silos.Views(), Behemoths = _behemoths.Views(), BehemothDebris = _behemoths.DebrisViews(), Eye = _eye.Snapshot(), Ballistics = _silos.Ballistics(), PlayerFaction = world.Player.Faction, Riders = [.. _vehicles.Now.SelectMany(v => v.Riders).Where(r => !r.IsNone)], BuildingDamage = _buildings.On, TownDamage = _town.On, FlakGround = _mounts.FlakGround, MissileRuins = _town.MissileRuins, Enabled = _on, Drones = _drones.Views(), Gas = _gas.Views(world), Smokes = _smokes.Views(), Wp = _wp.Views(), RailSegs = _rail.SegViews(), RailCars = _rail.CarViews(), FractureChunks = _fracture.Snapshot(), SwappedBuildings = _fracture.SwappedSnapshot(), Craters = craterViews, BuildProtectors = buildProtectors, Felt = [.. _felt], Said = [.. _said], Carbines = _carbines.Views(), TownHurt = _town.Hurt() };
+        view = view with { Kills = _kills.View() };
+        FoundryApi.Latest = view;
         return view;
     }
 
     public void Hash(ref StateHasher h)
     {
+        h.Add(unchecked((long)_kills.Sum()));
         _carbines.Hash(ref h);
         _silos.Hash(ref h);
         _behemoths.Hash(ref h);
@@ -696,6 +753,7 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
         _drones.Hash(ref h);
         _gas.Hash(ref h);
         _smokes.Hash(ref h);
+        _wp.Hash(ref h);
         _rail.Hash(ref h);
         _skirmish.Hash(ref h);
         _fracture.Hash(ref h);
@@ -1090,6 +1148,7 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
             }
             _shells.RemoveAt(i);
             _byHand.Remove(id);
+            bool stobes = _stobeShots.Remove(id);
             string kind = spec.Name;
             Counters.Add(kind + "." + what.ToString().ToLowerInvariant());
             Note($"{kind} {id} {what} at t={s.Age:0.00}s, {V(s.Position)}{(what == Outcome.Fused ? $", miss {miss / 10:0.00} m" : "")}"
@@ -1097,7 +1156,7 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
             if (what != Outcome.Spent) Blast(world, s.Position, spec.BlastRadius, spec.Damage, $"{kind} {id}", shooter,
                 what == Outcome.Ground ? spec.GroundFx : spec.BurstFx,
                 kind == "rpg" ? VehicleScale * 2.2f : VehicleScale,
-                kind == "rpg" ? spec.BlastRadius * 2.2f : 0f);
+                kind == "rpg" ? spec.BlastRadius * 2.2f : 0f, stobes ? KillCause.Stobe : null);
         }
     }
 
@@ -1182,6 +1241,14 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
 
     #region Blast
 
+    /// <summary>A shot of Stobe's own: its number is kept, so what it kills is his (0.30.0).</summary>
+    void Stobes(Action fire)
+    {
+        int before = _nextShot;
+        fire();
+        if (_nextShot > before) _stobeShots.Add(_nextShot);
+    }
+
     void BlastNear(World world, BlastCommand b)
     {
         if (!Where(world, AimAt.Of(b.Near), out var at, out _))
@@ -1193,12 +1260,13 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
     }
 
     /// <summary>Hurts every body whose chest is within <paramref name="radius"/> (3D), knocks out the near ones, throws the downed; a line each.</summary>
-    public void Blast(World world, Vector3 at, float radius, float damage, string what, int shooter, byte fx, float vehicleScale = VehicleScale, float shock = 0f)
+    public void Blast(World world, Vector3 at, float radius, float damage, string what, int shooter, byte fx, float vehicleScale = VehicleScale, float shock = 0f, KillCause? by = null)
     {
+        var cause = by ?? KillBook.Of(what);
         if (!AirMath.Ok(at) || !(radius > 0) || !AirMath.Ok(damage)) return;
         Fx(at, fx);
         _fracture.Blast(world, at, radius, damage, Fx);
-        _terrain.CarveCrater(world, at, radius, damage);
+        if (fx is not (PZA.AirCombat.Meitou.Behemoths.SlamFx or PZA.AirCombat.Meitou.Behemoths.PalmFx)) _terrain.CarveCrater(world, at, radius, damage);   // 0.20.0: a blade in the ground digs no crater
         Counters.Add("blast");
         var table = world.Characters;
         var combat = world.SystemOf<global::Meitou.Simulation.Combat.CombatSystem>();
@@ -1214,6 +1282,7 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
             hit++;
             var id = table.IdOf(slot);
             bool wasDown = medical.Dead || medical.Incapacitated;
+            if (!medical.Dead) Wounding(world, slot, cause);
             // a knocked-out body is hurt too (Meitou's own explosion spares only the dead; headless 2026-12-04 found it spared)
             string ev = medical.Dead ? "dead already" : Hurt(world, slot, cold, medical, race, damage * share, share, at);
             bool down = medical.Dead || medical.Incapacitated;
@@ -1301,6 +1370,7 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
         for (int slot = 0; slot < table.HighWater; slot++)
         {
             if (!table.Next[slot].Alive || table.Cold(slot) is not { Medical: { Dead: false, Incapacitated: false } medical } cold) continue;
+            if (_behemoths.IsExemptRider(table.IdOf(slot))) continue;   // 0.20.0: his own stomp or slam does not throw his rider
             var chest = table.Next[slot].Position + new Vector3(0, Chest, 0);
             float d = Vector3.Distance(chest, at);
             if (d < radius || d >= reach) continue;

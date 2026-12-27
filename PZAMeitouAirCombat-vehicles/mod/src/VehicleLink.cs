@@ -95,6 +95,9 @@ public sealed class VehicleLink
         return Linked;
     }
 
+    /// <summary>The vehicles as last read (the published view; never reads the framework itself).</summary>
+    public IReadOnlyList<VehicleTarget> Now => _now;
+
     /// <summary>The vehicles this tick (read once a tick, on first use; empty without the framework or after a fault).</summary>
     public IReadOnlyList<VehicleTarget> Read(World world)
     {

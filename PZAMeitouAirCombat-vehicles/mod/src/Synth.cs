@@ -6,7 +6,7 @@ using Meitou.Game.Audio;
 
 namespace PZA.AirCombat.Meitou;
 
-public enum SynthKind { Motor, Crack, Thud, Whoosh, Siren, LaserBeam, BeaconBeep, OrbitalCrack, LaserCharge }
+public enum SynthKind { Motor, Crack, Thud, Whoosh, Siren, LaserBeam, BeaconBeep, OrbitalCrack, LaserCharge, Zap, Chirp }
 
 public sealed class Synth(SynthKind kind, uint seed, int rate = Synth.Rate) : ISampleStream
 {
@@ -26,6 +26,8 @@ public sealed class Synth(SynthKind kind, uint seed, int rate = Synth.Rate) : IS
         SynthKind.BeaconBeep => 0.38f,
         SynthKind.OrbitalCrack => 1.6f,
         SynthKind.LaserCharge => 0.85f,
+        SynthKind.Zap => 0.3f,
+        SynthKind.Chirp => 1.5f,
         _ => float.PositiveInfinity,
     };
 
@@ -49,6 +51,8 @@ public sealed class Synth(SynthKind kind, uint seed, int rate = Synth.Rate) : IS
             SynthKind.BeaconBeep => BeaconBeep(t),
             SynthKind.OrbitalCrack => OrbitalCrack(t, noise),
             SynthKind.LaserCharge => LaserCharge(t, noise),
+            SynthKind.Zap => Zap(t, noise),
+            SynthKind.Chirp => Chirp(t, noise),
             _ => Whoosh(t, noise),
         };
         return float.IsFinite(v) ? Math.Clamp(v, -1f, 1f) : 0f;
@@ -194,5 +198,32 @@ public sealed class Synth(SynthKind kind, uint seed, int rate = Synth.Rate) : IS
         _lp += 0.28f * (noise - _lp);
         float crackle = _lp * (0.35f + 0.65f * u);
         return env * (0.55f * MathF.Sin(_phase) + 0.30f * MathF.Sin(_phase2) + 0.35f * crackle);
+    }
+
+    /// <summary>0.21.0: a short electric zap: a buzz that falls from 1400 to 300 Hz, broken by noise.</summary>
+    float Zap(float t, float noise)
+    {
+        if (t >= 0.3f) return 0f;
+        float env = MathF.Min(1f, t / 0.004f) * MathF.Exp(-t * 15f) * MathF.Min(1f, (0.3f - t) / 0.05f);
+        _phase += 2f * MathF.PI * (300f + 1100f * MathF.Exp(-t * 14f)) / rate;
+        float buzz = MathF.Sign(MathF.Sin(_phase)) * (0.5f + 0.5f * MathF.Sin(t * 2f * MathF.PI * 90f));
+        _lp += 0.45f * (noise - _lp);
+        return env * (0.38f * buzz + 0.75f * _lp);
+    }
+
+    /// <summary>0.21.0: held lightning: about 17 quick chirps a second, each sweeping up somewhere between 2 and 5 kHz, over a crackle and a low hum.</summary>
+    float Chirp(float t, float noise)
+    {
+        if (t >= 1.5f) return 0f;
+        float env = MathF.Min(1f, t / 0.12f) * MathF.Min(1f, (1.5f - t) / 0.35f);
+        float beat = t * 17f, n = MathF.Floor(beat), part = beat - n;
+        float pick = MathF.Abs(MathF.Sin((n + 1f + seed % 97u) * 12.9898f) * 43758.547f) % 1f;
+        float f = (2000f + 1900f * pick) * (1f + 0.35f * part);
+        _phase += 2f * MathF.PI * f / rate;
+        _phase2 += 2f * MathF.PI * 118f / rate;
+        float gate = MathF.Sin(MathF.PI * MathF.Min(1f, part / 0.72f));
+        _lp += 0.5f * (noise - _lp);
+        float crackle = MathF.Abs(noise) > 0.965f ? noise : 0f;
+        return env * (0.30f * gate * gate * MathF.Sin(_phase) + 0.14f * MathF.Sin(_phase2) + 0.22f * _lp * (0.4f + 0.6f * pick) + 0.45f * crackle);
     }
 }

@@ -12,7 +12,7 @@
 //   down or dead, it drops where it fell and waits for a command;
 // - the Tactical IED Vest (0.16.0, user 2026-12-13: "have stobe build a TACTICAL IED VEST"): whoever wears the vest item (the ARMOUR record
 //   4-PZAStobesFoundry.mod, body slot) carries a charge at the chest, found by a scan every VestScanTicks; the player's people set it off
-//   with "vest" (the guns window's Vest tab, the console, AirCombatApi.VestDetonate), anyone else's by proximity to an enemy; with the
+//   with "vest" (the guns window's Vest tab, the console, FoundryApi.VestDetonate), anyone else's by proximity to an enemy; with the
 //   dead-man switch on (a setting, through "deadman") it goes when its wearer is knocked out or killed. The blast is an IED's, in the wearer's
 //   name (crime, relations), and the vest is gone from the wearer after it. Vests are not saved: the scan finds them again after a load;
 // - saved with the mounts (IModSaveData through AirSystem, after the mounts' block; a save from 0.2 has none).
@@ -21,7 +21,7 @@ using Meitou.Simulation;
 
 namespace PZA.AirCombat.Meitou;
 
-/// <summary>Plant a charge (Y NaN: on the ground there), set one off (Charge 0: every command charge), or disarm one.</summary>
+/// <summary>Plant a charge (Y NaN: on the ground there), set one off (Charge 0: every one of the player's on command, never a vest: ChargeRules.GoesOnCommand), or disarm one.</summary>
 public sealed record ChargeCommand(string Ask, int Charge = 0, Vector3 At = default, Trigger Kind = Trigger.Pressure, float Timer = 0,
     CharacterId Planter = default, bool Mine = false) : SimCommand
 {
@@ -47,6 +47,8 @@ public readonly record struct ChargeView(int Id, Vector3 At, Trigger Kind, float
     public bool Vest { get; init; }
     public CharacterId Wearer { get; init; } = CharacterId.None;
     public bool Due { get; init; }
+    /// <summary>0.30.0: whose it is (-1: nobody's).</summary>
+    public int Faction { get; init; } = -1;
 }
 
 /// <summary>Where a VehicleFramework vehicle is now (its roof's height over its origin), and whether it is a wreck; null: no such vehicle.</summary>
@@ -152,7 +154,7 @@ public sealed class Charges
             case "detonate":
                 int n = 0;
                 foreach (var ch in _charges)
-                    if (c.Charge == 0 ? ch.Kind == Trigger.Command : ch.Id == c.Charge) { ch.Due = true; n++; }
+                    if (c.Charge == 0 ? ChargeRules.GoesOnCommand(ch.Kind, ch.Vest, ch.Faction, world.Player.Faction) : ch.Id == c.Charge) { ch.Due = true; n++; }
                 note(n == 0 ? $"detonate: no charge {(c.Charge == 0 ? "on command" : c.Charge.ToString())}" : $"detonate: {n} charge(s) go");
                 break;
             case "disarm":
@@ -379,7 +381,7 @@ public sealed class Charges
 
     public ChargeView[] Views() => [.. _charges.Select(c => new ChargeView(c.Id, c.At, c.Kind, c.Age, c.Timer, ChargeRules.Live(c.Kind, c.Age, c.Timer, SpecOf(c)), c.Mine)
     {
-        Carried = !c.Carrier.IsNone || c.Vehicle != 0, Yaw = c.Yaw, Vehicle = c.Vehicle, Vest = c.Vest, Wearer = c.Vest ? c.Carrier : CharacterId.None, Due = c.Due,
+        Carried = !c.Carrier.IsNone || c.Vehicle != 0, Yaw = c.Yaw, Vehicle = c.Vehicle, Vest = c.Vest, Wearer = c.Vest ? c.Carrier : CharacterId.None, Due = c.Due, Faction = c.Faction,
     })];
 
     /// <summary>The population data for the refresh after a vest is gone (AirSystem sets it).</summary>

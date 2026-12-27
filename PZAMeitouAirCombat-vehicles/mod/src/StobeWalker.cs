@@ -119,6 +119,47 @@ public static class StobeWalker
     // so PZAStobesFoundry loads 100% cleanly even if VehicleFramework is absent or an incompatible version!
     static class VfImpl
     {
+        /// <summary>Where the elbow stands from the shoulder, on an arm held out along +Z at 1.0x: the upper arm slopes down by just the gun's height, so
+        /// the barrel is level with the shoulder and turns about it, on the aim's own line.</summary>
+        static readonly Vector3 GunElbow = new(0f, -StobeCannon.Axis, MathF.Sqrt(BehemothRig.UpperArmLen * BehemothRig.UpperArmLen - StobeCannon.Axis * StobeCannon.Axis));
+
+        /// <summary>0.25.0 (user 2026-12-23, with a picture of the arm cannon: "Like this sir!"): the whole arm from the shoulder, straight out, fist closed.
+        /// The meshes' own bones lean out (the upper arm by 30 degrees, the forearm by 27), so each is turned from its own line and they meet.</summary>
+        static VehiclePart[] GunArm(bool left, float s)
+        {
+            var fore = StobeCannon.Level(left);
+            return
+            [
+                new VehiclePart(left ? BehemothRig.UpperArmL : BehemothRig.UpperArmR) { Rotation = StobeCannon.UpperArm(left, GunElbow), Scale = s },
+                new VehiclePart(left ? BehemothRig.ForearmL : BehemothRig.ForearmR) { Offset = GunElbow * s, Rotation = fore, Scale = s },
+                new VehiclePart(left ? AirFrame.LeftFistMesh : AirFrame.FistMesh) { Offset = (GunElbow + new Vector3(0f, 0f, BehemothRig.ForearmLen)) * s, Rotation = fore, Scale = s },
+            ];
+        }
+
+        /// <summary>0.25.0 (user 2026-12-23: "our Howitzer/Flak Cannon/Field Gun Loadouts to be using that animation by default"): these three are his arm
+        /// cannon, one heavy barrel over a closed fist (<paramref name="at"/> the elbow), and each shot throws the arm up and rocks the whole body back.
+        /// Null for any other weapon.</summary>
+        static ComponentDefinition? ArmCannon(ComponentDefinition comp, float s, Vector3 at, VehiclePart[] arm)
+        {
+            if (comp.Weapon is null || comp.Id is not ("pza-turret-howitzer" or "pza-turret-field" or "pza-turret-flak")) return null;
+            float k = s / 0.22f;   // the smaller walkers rock less far
+            return comp with
+            {
+                Weapon = comp.Weapon with
+                {
+                    Carriage = null,
+                    Parts = [.. arm, new VehiclePart(StobeCannon.Mesh) { Offset = at, Scale = s }, new VehiclePart(StobeCannon.BarrelMesh) { Offset = at, Scale = s }],
+                    Muzzle = at + new Vector3(0f, StobeCannon.Axis, StobeCannon.MuzzleZ) * s,
+                    Recoil = comp.Id switch
+                    {
+                        "pza-turret-howitzer" => new RecoilDefinition { Kick = 0.24f, Shake = 0.12f, Push = 7.5f * k, Tip = 0.090f, KickSeconds = 0.06f, BodySeconds = 0.22f },
+                        "pza-turret-field" => new RecoilDefinition { Kick = 0.18f, Shake = 0.15f, Push = 5.5f * k, Tip = 0.065f, KickSeconds = 0.05f, BodySeconds = 0.20f },
+                        _ => new RecoilDefinition { Kick = 0.07f, Shake = 0.25f, Push = 1.8f * k, Tip = 0.022f, KickSeconds = 0.035f, BodySeconds = 0.16f },   // five shots a second add up
+                    },
+                },
+            };
+        }
+
         public static void EditData(ModDataContext context) =>
             VehicleComponents.AddRecords(context, AllComponents);
 
@@ -140,7 +181,8 @@ public static class StobeWalker
                 ?? throw new InvalidOperationException("VehicleFrameworkMod not found.");
             var weapons = FoundryTurrets.Select(c => c with { PickerCategory = "Stobe's Foundry", PickerSubCategory = "Weapons" }).ToArray();
             var modules = FoundryModules.Select(c => c with { PickerCategory = "Stobe's Foundry", PickerSubCategory = "Cores & Armor" }).ToArray();
-            var all = weapons.Concat(modules).ToArray();
+            var accessories = FoundryAccessories.Select(c => c with { PickerCategory = "Stobe's Foundry", PickerSubCategory = "Accessories" }).ToArray();
+            var all = weapons.Concat(modules).Concat(accessories).ToArray();
             foreach (var comp in all) vf.AddComponent(comp);
             VehicleComponents.AddPickerCategories(context, all);
             vf.AddVehicle(BuildDefinition());
@@ -169,7 +211,7 @@ public static class StobeWalker
     public static readonly ComponentDefinition TwinFlakTurret = new("pza-turret-flak")
     {
         Name = "Foundry Twin Flak Cannon",
-        Description = "Twin-barrel rapid anti-aircraft and anti-armor autocannon on a raised armored pintle. Fits any standard vehicle turret mount or Stobe arm slot.",
+        Description = "Twin-barrel autocannon for infantry, vehicles and aircraft on a raised armored pintle. Fits any standard vehicle turret mount or Stobe arm slot.",
         Kind = "turret",
         Width = 4,
         Height = 6,
@@ -362,10 +404,61 @@ public static class StobeWalker
         ArmorHeavy,
     ];
 
+    // ---------------------------------------------------------
+    // Accessory fitting standard, v1 (handoff docs/3dbuilds-fittings-2026-12-24.md): one bolt plate for unarmed add-ons, the same
+    // on every host. Plate 6 x 6 x 0.4 units, four bolts at (+-2.3, +-2.3), origin at the middle of its top face, y up, z forward.
+    // A host draws the plate (AccessoryPlateMesh) at the slot's Mount; an add-on's mesh origin is the middle of its underside.
+    // Its slots are Kind "accessory" and are apart from the "turret" slots.
+    // ---------------------------------------------------------
+    public const string AccessoryKind = "accessory";
+    public const string AccessoryPlateMesh = "pza_fit_plate.mesh";
+
+    public static SlotDefinition AccessorySlot(string id, Vector3 mount, ComponentDefinition? stock = null) => new(id)
+    {
+        Name = "Accessory Plate",
+        Kind = AccessoryKind,
+        Width = 2,
+        Height = 2,
+        Stock = stock,
+        Mount = mount,
+    };
+
+    // Survey Dish: a dish antenna on a mast (designed in 3D Builds: mast base, yoke, dish). The yoke and the dish turn about the mast
+    // with the engine running (PartInput.Engine, drawn only); the dish stands tilted 15 degrees up (a part has one motion, so its
+    // tilt in the yoke, -60 to +10 degrees in the design, is not driven yet). Pivots from radar_kenshi.json: the yoke turns about
+    // y at (0, 11, 0), the dish tilts about x 5.6 above that.
+    const float DishSpinPerCrankTurn = 0.05f;
+    static readonly PartMotion DishSpin = new(PartInput.Engine) { Pivot = new Vector3(0f, 11f, 0f), Axis = Vector3.UnitY, Turn = DishSpinPerCrankTurn };
+
+    public static readonly ComponentDefinition RadarDish = new("pza-accessory-dish")
+    {
+        Name = "Survey Dish",
+        Description = "A rusted dish antenna on a mast. Bolts onto any accessory plate and turns while the engine runs. It only looks around: it finds and aims nothing.",
+        Kind = AccessoryKind,
+        Width = 2,
+        Height = 2,
+        Weight = 480f,
+        Value = 2400,
+        Mesh = "pza_radar_base.mesh",
+        Parts =
+        [
+            new VehiclePart("pza_radar_base.mesh"),
+            new VehiclePart("pza_radar_yoke.mesh") { Offset = new Vector3(0f, 11f, 0f), Motion = DishSpin },
+            new VehiclePart("pza_radar_dish.mesh") { Offset = new Vector3(0f, 16.6f, 0f), Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -15f * MathF.PI / 180f), Motion = DishSpin },
+        ],
+        Details = [new ComponentDetail("Fits", "Accessory plate (v1)")],
+    };
+
+    public static readonly ComponentDefinition[] FoundryAccessories =
+    [
+        RadarDish,
+    ];
+
     public static readonly ComponentDefinition[] AllComponents =
     [
         .. FoundryTurrets,
         .. FoundryModules,
+        .. FoundryAccessories,
     ];
 
     // ---------------------------------------------------------
@@ -381,21 +474,16 @@ public static class StobeWalker
         var neck = waist + BehemothRig.Neck * S;
         var shL = waist + BehemothRig.ShoulderL * S;
         var shR = waist + BehemothRig.ShoulderR * S;
-        const float ArmSplay = 0.32f;   // ~18 deg outward A-pose so upper arm and elbow join with zero gap
-        var rotUpperL = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, +ArmSplay);
-        var rotUpperR = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -ArmSplay);
-        var elbowL = shL + Vector3.Transform(new Vector3(0f, -BehemothRig.UpperArmLen * S, 0f), rotUpperL);
-        var elbowR = shR + Vector3.Transform(new Vector3(0f, -BehemothRig.UpperArmLen * S, 0f), rotUpperR);
         var seatL = waist + (BehemothRig.ShoulderSeatL + new Vector3(0f, 10f, 0f)) * S;
 
-        var armFwd = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.PI * 0.5f);
-        var handAt = new Vector3(0f, 0f, BehemothRig.ForearmLen * S);
+        var elbowAt = GunElbow * S;
 
         // Adapt any installed turret component so it mounts cleanly onto Stobe's left/right forearm carriage
-        static ComponentDefinition AdaptArm(ComponentDefinition comp, float sideSign)
+        static ComponentDefinition AdaptArm(ComponentDefinition comp)
         {
             if (comp.Weapon is null) return comp;
-            var off = new Vector3(10f * sideSign * S, 4f * S, BehemothRig.ForearmLen * 0.35f * S);
+            if (ArmCannon(comp, S, Vector3.Zero, []) is { } cannon) return cannon;
+            var off = new Vector3(0f, 46f * S, BehemothRig.ForearmLen * 0.35f * S);
             var scaledParts = comp.Weapon.Parts.Select(p => p with { Offset = off, Scale = p.Scale * 0.95f }).ToArray();
             return comp with
             {
@@ -403,7 +491,7 @@ public static class StobeWalker
                 {
                     Carriage = null,   // Stobe's elbow carriage aims the weapon (no vehicle pedestal/shield on Stobe's arm!)
                     Parts = scaledParts,
-                    Muzzle = new Vector3(10f * sideSign * S, 4f * S, BehemothRig.ForearmLen * S + 10f),
+                    Muzzle = new Vector3(0f, 46f * S, BehemothRig.ForearmLen * S + 10f),
                 },
             };
         }
@@ -439,7 +527,7 @@ public static class StobeWalker
             Places = [new WeaponPlace(Vector3.Zero) { Slot = "right_shoulder" }],
         };
 
-        var leftArmStation = new WeaponStationDefinition("left_arm_station", elbowL, 0f)
+        var leftArmStation = new WeaponStationDefinition("left_arm_station", shL, 0f)
         {
             Name = "Left Arm Mount",
             Operator = WeaponOperator.Driver,
@@ -451,15 +539,12 @@ public static class StobeWalker
                 Up = 1.25f,
                 TurnRate = 2.2f,
                 Tilting =
-                [
-                    new VehiclePart(BehemothRig.ForearmL) { Rotation = armFwd, Scale = S },
-                    new VehiclePart(BehemothRig.HandL) { Offset = handAt, Rotation = armFwd, Scale = S },
-                ],
+GunArm(true, S),
             },
-            Places = [new WeaponPlace(Vector3.Zero) { Slot = "left_arm" }],
+            Places = [new WeaponPlace(elbowAt) { Slot = "left_arm" }],
         };
 
-        var rightArmStation = new WeaponStationDefinition("right_arm_station", elbowR, 0f)
+        var rightArmStation = new WeaponStationDefinition("right_arm_station", shR, 0f)
         {
             Name = "Right Arm Mount",
             Operator = WeaponOperator.Driver,
@@ -471,12 +556,9 @@ public static class StobeWalker
                 Up = 1.25f,
                 TurnRate = 2.6f,
                 Tilting =
-                [
-                    new VehiclePart(BehemothRig.ForearmR) { Rotation = armFwd, Scale = S },
-                    new VehiclePart(BehemothRig.HandR) { Offset = handAt, Rotation = armFwd, Scale = S },
-                ],
+GunArm(false, S),
             },
-            Places = [new WeaponPlace(Vector3.Zero) { Slot = "right_arm" }],
+            Places = [new WeaponPlace(elbowAt) { Slot = "right_arm" }],
         };
 
         var walker = new WalkerDefinition
@@ -540,8 +622,6 @@ public static class StobeWalker
                 new VehiclePart(BehemothRig.Pelvis)    { Offset = new Vector3(0f, PelvisY, 0f), Scale = S },
                 new VehiclePart(BehemothRig.Torso)     { Offset = waist, Scale = S },
                 new VehiclePart(BehemothRig.Head)      { Offset = neck,  Scale = S },
-                new VehiclePart(BehemothRig.UpperArmL) { Offset = shL,   Rotation = rotUpperL, Scale = S },
-                new VehiclePart(BehemothRig.UpperArmR) { Offset = shR,   Rotation = rotUpperR, Scale = S },
             ],
             Seats =
             [
@@ -557,7 +637,7 @@ public static class StobeWalker
                     Height = 6,
                     Stock = FieldGunTurret,
                     Draws = false,
-                    Adapt = c => AdaptArm(c, +1f),
+                    Adapt = AdaptArm,
                 },
                 new SlotDefinition("right_arm")
                 {
@@ -567,7 +647,7 @@ public static class StobeWalker
                     Height = 6,
                     Stock = TwinFlakTurret,
                     Draws = false,
-                    Adapt = c => AdaptArm(c, -1f),
+                    Adapt = AdaptArm,
                 },
                 new SlotDefinition("left_shoulder")
                 {
@@ -632,29 +712,29 @@ public static class StobeWalker
         var shR = waist + BehemothRig.ShoulderR * S;
         var seat = waist + new Vector3(0f, 16f, -6f);
 
-        static ComponentDefinition AdaptPod(ComponentDefinition comp, float scaleMult)
+        static ComponentDefinition AdaptPod(ComponentDefinition comp, float scaleMult, Vector3 at = default)
         {
             if (comp.Weapon is null) return comp;
-            var scaledParts = comp.Weapon.Parts.Select(p => p with { Offset = new Vector3(0f, 2f, 0f), Scale = p.Scale * scaleMult }).ToArray();
+            var scaledParts = comp.Weapon.Parts.Select(p => p with { Offset = at + new Vector3(0f, 2f, 0f), Scale = p.Scale * scaleMult }).ToArray();
             return comp with
             {
                 Weapon = comp.Weapon with
                 {
                     Carriage = null,
                     Parts = scaledParts,
-                    Muzzle = new Vector3(0f, 2f, 11f * scaleMult),
+                    Muzzle = at + new Vector3(0f, 2f, 11f * scaleMult),
                 },
             };
         }
 
-        var leftArm = new WeaponStationDefinition("spider_left_arm", shL + new Vector3(4f, -4f, 6f), 0f)
+        var leftArm = new WeaponStationDefinition("spider_left_arm", shL, 0f)
         {
             Name = "Left Side Cannon",
             Operator = WeaponOperator.Driver,
             Carriage = new CarriageDefinition { Left = 1.25f, Right = 0.55f, Down = 0.80f, Up = 1.15f, TurnRate = 2.4f },
             Places = [new WeaponPlace(Vector3.Zero) { Slot = "left_arm" }],
         };
-        var rightArm = new WeaponStationDefinition("spider_right_arm", shR + new Vector3(-4f, -4f, 6f), 0f)
+        var rightArm = new WeaponStationDefinition("spider_right_arm", shR, 0f)
         {
             Name = "Right Side Cannon",
             Operator = WeaponOperator.Driver,
@@ -720,8 +800,8 @@ public static class StobeWalker
             Seats = [new SeatDefinition(seat) { Name = "Spider Pilot", Driver = true, Secured = true, Sheltered = false }],
             Slots =
             [
-                new SlotDefinition("left_arm")      { Name = "Left Side Weapon",  Kind = "turret",      Width = 4, Height = 6, Stock = FieldGunTurret,  Draws = false, Adapt = c => AdaptPod(c, 0.85f) },
-                new SlotDefinition("right_arm")     { Name = "Right Side Weapon", Kind = "turret",      Width = 4, Height = 6, Stock = HowitzerTurret,  Draws = false, Adapt = c => AdaptPod(c, 0.85f) },
+                new SlotDefinition("left_arm")      { Name = "Left Side Weapon",  Kind = "turret",      Width = 4, Height = 6, Stock = FieldGunTurret,  Draws = false, Adapt = c => ArmCannon(c, S, GunElbow * S, GunArm(true, S)) ?? AdaptPod(c, 0.85f, new Vector3(4f, -4f, 6f)) },
+                new SlotDefinition("right_arm")     { Name = "Right Side Weapon", Kind = "turret",      Width = 4, Height = 6, Stock = HowitzerTurret,  Draws = false, Adapt = c => ArmCannon(c, S, GunElbow * S, GunArm(false, S)) ?? AdaptPod(c, 0.85f, new Vector3(-4f, -4f, 6f)) },
                 new SlotDefinition("dorsal_pod")    { Name = "Dorsal Turret Pod", Kind = "turret",      Width = 4, Height = 6, Stock = RocketPodTurret, Draws = false, Adapt = c => AdaptPod(c, 0.90f) },
                 new SlotDefinition("power_core")    { Name = "Skeleton Power Core", Kind = "stobe_core", Width = 3, Height = 3, Stock = CoreSiege,       Draws = false },
                 new SlotDefinition("chassis_armor") { Name = "Chassis Armor Plating", Kind = "stobe_armor", Width = 4, Height = 4, Stock = ArmorHeavy,  Draws = false },
@@ -748,30 +828,32 @@ public static class StobeWalker
         var shL = waist + BehemothRig.ShoulderL * S;
         var shR = waist + BehemothRig.ShoulderR * S;
         var seat = waist + new Vector3(0f, 10f, 3f);
+        // rough: the accessory plate behind the neck, on the upper back. A first guess from the rig's numbers, not yet seen in game.
+        var accessoryAt = neck + new Vector3(0f, 1.5f, -5f);
 
-        static ComponentDefinition AdaptLight(ComponentDefinition comp)
+        static ComponentDefinition AdaptLight(ComponentDefinition comp, float side)
         {
             if (comp.Weapon is null) return comp;
-            var scaledParts = comp.Weapon.Parts.Select(p => p with { Offset = new Vector3(0f, 1f, 2f), Scale = p.Scale * 0.58f }).ToArray();
+            var scaledParts = comp.Weapon.Parts.Select(p => p with { Offset = new Vector3(2f * side, -2f, 6f), Scale = p.Scale * 0.58f }).ToArray();
             return comp with
             {
                 Weapon = comp.Weapon with
                 {
                     Carriage = null,
                     Parts = scaledParts,
-                    Muzzle = new Vector3(0f, 1f, 8.5f),
+                    Muzzle = new Vector3(2f * side, -2f, 12.5f),
                 },
             };
         }
 
-        var leftArm = new WeaponStationDefinition("strider_left_arm", shL + new Vector3(2f, -3f, 4f), 0f)
+        var leftArm = new WeaponStationDefinition("strider_left_arm", shL, 0f)
         {
             Name = "Left Arm Hardpoint",
             Operator = WeaponOperator.Driver,
             Carriage = new CarriageDefinition { Left = 1.35f, Right = 0.55f, Down = 0.90f, Up = 1.25f, TurnRate = 3.4f },
             Places = [new WeaponPlace(Vector3.Zero) { Slot = "left_arm" }],
         };
-        var rightArm = new WeaponStationDefinition("strider_right_arm", shR + new Vector3(-2f, -3f, 4f), 0f)
+        var rightArm = new WeaponStationDefinition("strider_right_arm", shR, 0f)
         {
             Name = "Right Arm Hardpoint",
             Operator = WeaponOperator.Driver,
@@ -816,14 +898,16 @@ public static class StobeWalker
                 new VehiclePart(BehemothRig.Pelvis) { Offset = new Vector3(0f, PelvisY, 0f), Scale = S },
                 new VehiclePart(BehemothRig.Torso)  { Offset = waist, Scale = S },
                 new VehiclePart(BehemothRig.Head)   { Offset = neck, Scale = S },
+                new VehiclePart(AccessoryPlateMesh) { Offset = accessoryAt },
             ],
             Seats = [new SeatDefinition(seat) { Name = "Strider Pilot", Driver = true, Secured = true, Sheltered = false }],
             Slots =
             [
-                new SlotDefinition("left_arm")      { Name = "Left Arm Hardpoint",   Kind = "turret",      Width = 4, Height = 6, Stock = TwinFlakTurret,  Draws = false, Adapt = AdaptLight },
-                new SlotDefinition("right_arm")     { Name = "Right Arm Hardpoint",  Kind = "turret",      Width = 4, Height = 6, Stock = RocketPodTurret, Draws = false, Adapt = AdaptLight },
+                new SlotDefinition("left_arm")      { Name = "Left Arm Hardpoint",   Kind = "turret",      Width = 4, Height = 6, Stock = TwinFlakTurret,  Draws = false, Adapt = c => ArmCannon(c, S, GunElbow * S, GunArm(true, S)) ?? AdaptLight(c, +1f) },
+                new SlotDefinition("right_arm")     { Name = "Right Arm Hardpoint",  Kind = "turret",      Width = 4, Height = 6, Stock = RocketPodTurret, Draws = false, Adapt = c => ArmCannon(c, S, GunElbow * S, GunArm(false, S)) ?? AdaptLight(c, -1f) },
                 new SlotDefinition("power_core")    { Name = "Skeleton Power Core",  Kind = "stobe_core",  Width = 3, Height = 3, Stock = CoreOverclock,   Draws = false },
                 new SlotDefinition("chassis_armor") { Name = "Chassis Armor Plating", Kind = "stobe_armor", Width = 4, Height = 4, Stock = ArmorScrap,     Draws = false },
+                AccessorySlot("accessory_back", accessoryAt, RadarDish),
             ],
             Weapons = [leftArm, rightArm],
             Templates =
