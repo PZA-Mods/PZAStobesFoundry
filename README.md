@@ -1,8 +1,8 @@
-﻿# Stobe's Foundry (Meitou) â€” Source
+# Stobe's Foundry (Meitou) â€” Source
 
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/V1V52D7I3O)
 
-> **Version 0.49.16 (BETA)**, by PZA. Licence: GNU GPL version 3 or later (`LICENSE`).
+> **Version 0.49.17 (BETA)**, by PZA. Licence: GNU GPL version 3 or later (`LICENSE`).
 
 A Meitou code mod for Kenshi: **aircraft & helicopters**, **artillery & flak**, **Giant Stobe (Behemoth)**, **walkers**, **loitering drones**, **Scrap Carbine & Scrap Pistols**, **IEDs, car bombs & Tactical IED Vests**, **ballistic missiles & fallout**, and **destructible buildings**.
 
@@ -21,7 +21,7 @@ A Meitou code mod for Kenshi: **aircraft & helicopters**, **artillery & flak**, 
 
 ## Repository Layout
 
-This repository holds the GPLv3 Corresponding Source matching the **0.49.16** Steam Workshop / GitHub beta release:
+This repository holds the GPLv3 Corresponding Source matching the **0.49.17** Steam Workshop / GitHub beta release:
 
 | Folder | What |
 | --- | --- |

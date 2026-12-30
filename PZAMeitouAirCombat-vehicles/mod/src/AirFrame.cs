@@ -245,11 +245,54 @@ public sealed class AirFrame(ModContext context)
     static Matrix4x4 Place((Vector3 Pos, Quaternion Rot) at, float scale) =>
         Matrix4x4.CreateScale(scale) * Matrix4x4.CreateFromQuaternion(at.Rot) * Matrix4x4.CreateTranslation(at.Pos);
 
+    readonly Dictionary<int, (ModStream S, AeroBladeStream V)> _bladeWhoosh = [];
+
+    /// <summary>0.49.17: live physical aeroacoustic air-cut sound for Giant Stobe's massive cleaver during Flourish &amp; Slam.</summary>
+    void UpdateBladeWhoosh(int id, Vector3 tip, Vector3 lastTip, in Matrix4x4 sword, float scale, float blade, float dt, bool paused)
+    {
+        if (blade < 0.5f || paused || !AirMath.Ok(tip) || !(dt > 1e-4f))
+        {
+            if (_bladeWhoosh.TryGetValue(id, out var cur)) cur.V.Set(0f, 0.25f, 0f);
+            return;
+        }
+        var delta = tip - lastTip;
+        float dist = delta.Length();
+        float speedMps = dist / (dt * 10f);
+        float angleRad = 0.28f;
+        if (dist > 0.2f)
+        {
+            var velDir = delta / dist;
+            var flat = Vector3.TransformNormal(Vector3.UnitX, sword);
+            if (flat.LengthSquared() > 1e-4f) angleRad = MathF.Asin(Math.Clamp(MathF.Abs(Vector3.Dot(Vector3.Normalize(flat), velDir)), 0f, 1f));
+        }
+        if (!_bladeWhoosh.TryGetValue(id, out var voice) || !voice.S.Alive)
+        {
+            if (speedMps < 8f || Voices() >= MaxVoices) return;
+            var stream = new AeroBladeStream((uint)id * 2654435761u ^ 0x51A7B1ADu, scale);
+            stream.Set(speedMps, angleRad, 0.92f);
+            if (context.Streams.Play(stream, AeroBladeStream.Rate, PlaceSound(tip, 1f).At, 2f, 2400f) is not { } s) return;
+            _bladeWhoosh[id] = (s, stream);
+            Counters.Add("sound.blade_whoosh");
+        }
+        else
+        {
+            context.Streams.Move(voice.S, PlaceSound(tip, 1f).At);
+            voice.V.Set(speedMps, angleRad, 0.92f);
+        }
+    }
+
+    void StopBladeWhoosh(int id)
+    {
+        if (!_bladeWhoosh.Remove(id, out var cur)) return;
+        context.Streams.Stop(cur.S, 0.15f);
+    }
+
     /// <summary>0.18.0: the cleaver's edge glows (brighter the faster it swings) and arcs jump from its coils. Three beam slots stay free for his lasers.</summary>
-    void BladeLight(int id, in Matrix4x4 sword, float scale, float blade, float dt)
+    void BladeLight(int id, in Matrix4x4 sword, float scale, float blade, float dt, bool paused)
     {
         var point = Vector3.Transform(StobeBlade.Edge[^1], sword);
         var (last, power) = _behemothEdge.GetValueOrDefault(id, (point, StobeBlade.Power(0f)));
+        UpdateBladeWhoosh(id, point, last, sword, scale, blade, dt, paused);
         float want = StobeBlade.Power(Vector3.Distance(point, last) / MathF.Max(dt, 0.005f) / (600f * MathF.Max(scale, 0.01f)));
         power += (want - power) * (1f - MathF.Exp(-(want > power ? 14f : 4f) * dt));   // wakes at once, dies away slowly
         _behemothEdge[id] = (point, power);
@@ -476,8 +519,8 @@ public sealed class AirFrame(ModContext context)
                 var sword = Place(SwordPlace(parts[1].Pos, parts[1].Rot, parts[8].Pos, parts[8].Rot, b.Scale, hold), b.Scale);
                 draw.Add(new ModMesh(SwordMesh, sword));
                 draw.Add(new ModMesh(RackMesh, Place(SwordPlace(parts[1].Pos, parts[1].Rot, parts[8].Pos, parts[8].Rot, b.Scale, 0f), b.Scale)));
-                if (hold > 0f) BladeLight(b.Id, sword, b.Scale, hold, dtAlt);
-                else _behemothEdge.Remove(b.Id);
+                if (hold > 0f) BladeLight(b.Id, sword, b.Scale, hold, dtAlt, dtAlt <= 1e-5f);
+                else { _behemothEdge.Remove(b.Id); StopBladeWhoosh(b.Id); }
                 if (b.ActionKind == global::PZA.AirCombat.Meitou.Behemoths.Slam) SlamCracks(b);
                 if (signs) PalmLight(b, palmU, parts[5].Pos, parts[8].Pos, parts[8].Rot);
                 if (b.Lost is >= 1 and <= 3) _show.Stump(b.Id, parts[6 - b.Lost].Pos, b.Scale);   // the stump smokes as he moves

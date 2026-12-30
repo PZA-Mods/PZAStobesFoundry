@@ -82,7 +82,8 @@ public sealed class PlaneVoice : ISampleStream
     readonly bool _recorded;
     readonly float _k, _slow;
     readonly double[] _shots = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1];
-    float _atLevel, _atRevs, _atPitch = 1f, _lp, _lp2, _lp3, _hp;
+    float _atLevel, _atRevs, _atPitch = 1f, _lp, _lp2, _lp3;
+    AeroFoil.HissFilter _aeroHiss;
     double _a, _b, _c, _play, _toShot;
     int _next;
     /// <summary>A gun's recorded shots (the first is _clip) and which one each place in _shots rings with.</summary>
@@ -316,13 +317,16 @@ public sealed class PlaneVoice : ISampleStream
         return _lp2 * (0.9f + 0.9f * _atRevs) + _lp3 * 2.6f + whine * (0.07f - 0.03f * _atRevs);
     }
 
-    /// <summary>The air past the cab: the noise between a low and a high edge, hardly gusting (user 2026-12-26: "it sounds streaky like it comes and goes").</summary>
+    /// <summary>The air past the wings and cab: physical Brooks-Pope-Marcolini trailing-edge turbulent hiss + subtle Strouhal air-whistle rising with airspeed.</summary>
     float Wind()
     {
-        float n = Noise();
-        _lp += (0.12f + 0.25f * _atRevs) * (n - _lp);
-        _hp += 0.03f * (_lp - _hp);
-        return (_lp - _hp) * (1.5f + 0.05f * Turn(ref _a, 0.7, Rate) + 0.03f * Turn(ref _b, 2.3, Rate));
+        float n = (Noise() + Noise() + Noise()) * 0.58f;
+        float speedMps = 30f + 195f * _atRevs;
+        float hz = AeroFoil.TrailingEdgeHertz(speedMps, 1.35, 0.14) * _atPitch;
+        float rush = _aeroHiss.Step(n, hz, Rate, 1.05f);
+        float shed = Turn(ref _c, (340.0 + 680.0 * _atRevs) * _atPitch, Rate) * (0.04f * _atRevs * _atRevs);
+        float breathe = 1.0f + 0.04f * Turn(ref _a, 0.7, Rate) + 0.025f * Turn(ref _b, 2.3, Rate);
+        return (rush * 1.15f + shed) * breathe;
     }
 
     /// <summary>The stall horn: a reedy tone, five times a second.</summary>
@@ -350,15 +354,19 @@ public sealed class PlaneVoice : ISampleStream
         return 0.12f * Turn(ref _a, hertz, Rate) + 0.06f * Turn(ref _b, hertz * 2, Rate) + 0.5f * _lp;
     }
 
-    /// <summary>A helicopter's main rotor (2026-12-28, made here, no recording yet): the beat of its blades, 9 a second starting and 18 in flight, each a thump
-    /// with the slap of the air in it, over the rush in between.</summary>
+    /// <summary>A helicopter's main rotor (physical aeroacoustic blade-pass + trailing-edge vortex rush): 9 beats/s starting and 18 in flight,
+    /// combining periodic blade-pass thump with Brooks-Pope-Marcolini turbulent blade-tip air cut.</summary>
     float Blades()
     {
         double hertz = (9 + 9 * _atRevs) * _atPitch;
-        _lp += 0.12f * (Noise() - _lp);
+        float n = Noise();
+        _lp += 0.12f * (n - _lp);
         float beat = 0.5f + 0.5f * Turn(ref _a, hertz, Rate), slap = beat * beat * beat;
         slap *= slap;
-        return slap * (0.55f * Turn(ref _b, 62 * _atPitch, Rate) + 0.3f * Turn(ref _c, 104 * _atPitch, Rate) + 0.9f * _lp) + 0.16f * _lp;
+        float tipSpeed = 75f + 125f * _atRevs;
+        float rushHz = AeroFoil.TrailingEdgeHertz(tipSpeed, 0.52, 0.24) * _atPitch * (0.85f + 0.35f * beat);
+        float aeroRush = _aeroHiss.Step(n, rushHz, Rate, 1.0f);
+        return slap * (0.52f * Turn(ref _b, 62 * _atPitch, Rate) + 0.28f * Turn(ref _c, 104 * _atPitch, Rate) + 0.75f * _lp + 0.65f * aeroRush) + 0.14f * _lp + 0.22f * aeroRush;
     }
 
     /// <summary>The dive siren without its recording (PZA's, plane_siren.wav at 1,170 Hz): the same tone, its overtones and its flutter.</summary>
@@ -375,6 +383,7 @@ public sealed class PlaneVoice : ISampleStream
     public static float[] Made(PlaneTone tone)
     {
         if (s_made[(int)tone] is { } done) return done;
+        if (tone == PlaneTone.FlyBy) return s_made[(int)tone] = AeroFoil.SynthesizeFlyBy(MadeRate, 2.2f);
         // seconds, the thump's first and last pitch (Hz), how fast it dies (1/s), its share, the crack's length (s) and share, the tail's share
         var (secs, from, to, dies, thump, snap, crack, tail) = tone switch
         {
