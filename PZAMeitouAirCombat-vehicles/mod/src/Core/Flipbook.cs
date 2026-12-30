@@ -27,6 +27,8 @@ public readonly record struct FlipLook(float Life, float Start, float End, float
     /// sprite's size (u; the fireball fills about half the frame) and how long its 25 frames play (s); 0: none.</summary>
     public float HdSize { get; init; }
     public float HdLife { get; init; }
+    /// <summary>Drawn with the volumetric mushroom too, however long it lasts.</summary>
+    public bool Stays { get; init; }
 }
 
 public static class Flipbook
@@ -48,10 +50,20 @@ public static class Flipbook
         16 => new(5.5f, 220f, 520f, 0.45f, 0f, 0.30f) { HdSize = 620f, HdLife = 2.6f },   // 0.17.34: crisp 62 m HD fire core (was stretched 240 m) under the volumetric mushroom
         18 => new(5.5f, 180f, 560f, 0.15f, 0f, 0.25f) { HdSize = 1500f, HdLife = 2.8f },   // 0.17.28: intercepted ballistic missile sky airburst
         17 => new(3.0f, 60f, 220f, 0.20f, 3.0f, 0.30f),    // 0.17.0: a missile's lift-off out of its silo
+        AirBombs.Fx => new(4.8f, 130f, 330f, 0.45f, 0f, 0.20f) { HdSize = 850f, HdLife = 2.8f },   // an aircraft's bomb
         11 => new(3.2f, 70f, 210f, 0.25f, 0f, 0.1f),       // building collapse: crisp HD dust dome (no fire; replaces stretched Haboob_cloud)
         2 => new(1.8f, 18f, 55f, 0.25f, 0f, 0.1f),         // a stone landing: dust, no fire
         _ => null,
     };
+
+    /// <summary>The dust and smoke an aircraft's bomb throws up, over its burst: three puffs one above the other, each starting this far up (u), the higher the longer: a
+    /// column of about 50 m that can be read from where it was dropped.</summary>
+    public static readonly (float Up, FlipLook Look)[] Column =
+    [
+        (60f, new(6.5f, 90f, 260f, 0.35f, 0f, 0.1f) { Stays = true }),
+        (170f, new(8f, 80f, 280f, 0.45f, 0f, 0.1f) { Stays = true }),
+        (280f, new(9.5f, 60f, 320f, 0.5f, 0f, 0.1f) { Stays = true }),
+    ];
 
     /// <summary>0.17.3: the high-resolution burst of a blast at <paramref name="at"/> at <paramref name="age"/> s: its 25 frames over HdLife,
     /// sitting a third of its size up (the fireball's middle), fading over its last fifth; null when the look has none or it is over.</summary>
@@ -123,6 +135,12 @@ public sealed class FlipList
         if (Flipbook.Of(kind) is not { } look || !double.IsFinite(now)) return false;
         if (_live.Count >= Keep) _live.RemoveAt(0);
         _live.Add((look, at, now));
+        if (kind == AirBombs.Fx)
+            foreach (var (up, puff) in Flipbook.Column)
+            {
+                if (_live.Count >= Keep) _live.RemoveAt(0);
+                _live.Add((puff, at + new Vector3(0, up, 0), now));
+            }
         return true;
     }
 
@@ -144,7 +162,7 @@ public sealed class FlipList
         {
             float age = (float)Math.Max(0, now - b.Born);
             // 0.17.34: keep the crisp 62 m HD fire burst on impact, skip only the redundant low-res smoke puff when volumetric mushroom is on
-            if (mushroomSprites || b.Look.Life < 5.0f)
+            if (mushroomSprites || b.Look.Stays || b.Look.Life < 5.0f)
                 if (Flipbook.At(b.Look, b.At, age) is { } s) shown.Add(s);
             if (Flipbook.Burst(b.Look, b.At, age) is { } hd) shown.Add(hd);
         }

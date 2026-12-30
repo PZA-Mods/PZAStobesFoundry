@@ -1,0 +1,216 @@
+// Stobe's Foundry by PZA: the Leviathan carrier (models and textures PZA's). Author: PZA. Glass is dark and solid for now.
+material PZA_Carrier_Beast
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_carrier_beast.dds
+			}
+		}
+	}
+}
+
+material PZA_Carrier_Shell
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_carrier_shell.dds
+			}
+		}
+	}
+}
+
+material PZA_Carrier_Hide
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_carrier_hide.dds
+			}
+		}
+	}
+}
+
+material PZA_Carrier_Beak
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_carrier_beak.dds
+			}
+		}
+	}
+}
+
+material PZA_Carrier_Deck
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_carrier_deck.dds
+			}
+		}
+	}
+}
+
+material PZA_Carrier_Grey
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_carrier_grey.dds
+			}
+		}
+	}
+}
+
+material PZA_Carrier_Dark
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_carrier_dark.dds
+			}
+		}
+	}
+}
+
+material PZA_Carrier_Bronze
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_carrier_bronze.dds
+			}
+		}
+	}
+}
+
+material PZA_Carrier_Lamp
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_carrier_lamp.dds
+			}
+		}
+	}
+}
+
+material PZA_Carrier_Glass
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_carrier_glass.dds
+			}
+		}
+	}
+}
+
+material PZA_Carrier_Wet
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_carrier_wet.dds
+			}
+		}
+	}
+}
+
+material PZA_Carrier_Wethide
+{
+	technique
+	{
+		pass
+		{
+			ambient 0.588 0.588 0.588 1
+			diffuse 0.588 0.588 0.588 1
+			specular 0 0 0 10 0
+
+			texture_unit diffuseMap
+			{
+				texture pza_carrier_wethide.dds
+			}
+		}
+	}
+}

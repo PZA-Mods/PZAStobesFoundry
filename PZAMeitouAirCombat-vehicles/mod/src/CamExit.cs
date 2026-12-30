@@ -81,6 +81,7 @@ static class CamExit
     }
 
     static bool s_walking;
+    public static volatile bool TextInputFocused;
     static volatile bool s_cuePressed, s_vestPressed;
     static bool s_winCueWasDown, s_winVestWasDown;
 
@@ -91,7 +92,7 @@ static class CamExit
     /// <summary>0.17.37: Shift + - (VK_OEM_MINUS) or Shift + Numpad- (VK_SUBTRACT), as PollWinCue: the vest sheet's key.</summary>
     static bool PollWinVestCue()
     {
-        if (!OperatingSystem.IsWindows() || PzaUi.Typing || !OurWindow()) { s_winVestWasDown = false; return false; }
+        if (!OperatingSystem.IsWindows() || PzaUi.Typing || TextInputFocused || !OurWindow()) { s_winVestWasDown = false; return false; }
         bool shift = (GetAsyncKeyState(0x10) & 0x8000) != 0, ctrl = (GetAsyncKeyState(0x11) & 0x8000) != 0, alt = (GetAsyncKeyState(0x12) & 0x8000) != 0;
         bool minus = (GetAsyncKeyState(0xBD) & 0x8000) != 0 || (GetAsyncKeyState(0x6D) & 0x8000) != 0;
         bool edge = shift && !ctrl && !alt && minus && !s_winVestWasDown;
@@ -117,7 +118,7 @@ static class CamExit
 
     static bool PollWinCue()
     {
-        if (!OperatingSystem.IsWindows() || PzaUi.Typing) { s_winCueWasDown = false; return false; }
+        if (!OperatingSystem.IsWindows() || PzaUi.Typing || TextInputFocused) { s_winCueWasDown = false; return false; }
         nint fg = GetForegroundWindow();
         if (fg == 0) { s_winCueWasDown = false; return false; }
         GetWindowThreadProcessId(fg, out uint pid);
@@ -143,7 +144,7 @@ static class CamExit
     {
         try
         {
-            if (input is not null && !PzaUi.Typing)
+            if (input is not null && !PzaUi.Typing && !TextInputFocused)
             {
                 bool shift = input.IsDown(global::Meitou.Game.Host.Input.Key.LeftShift) || input.IsDown(global::Meitou.Game.Host.Input.Key.RightShift);
                 bool ctrl = input.IsDown(global::Meitou.Game.Host.Input.Key.LeftControl) || input.IsDown(global::Meitou.Game.Host.Input.Key.RightControl);
@@ -153,6 +154,7 @@ static class CamExit
                 if (shift && !ctrl && !alt && (input.WasPressed(global::Meitou.Game.Host.Input.Key.Minus) || input.WasPressed(global::Meitou.Game.Host.Input.Key.KeypadSubtract)))
                     s_vestPressed = true;
             }
+            if (input is not null) FlightView.Input(input);   // 2026-12-25: the aircraft's keys
             if (input is not null) DroneFeed.Input(input, __result);   // 0.17.24: ground-stabilized WASD + mouse slew and optical zoom
             var act = __result;
             bool walking = act is not null && (act.Held(InputAction.MoveForward) || act.Held(InputAction.MoveBack) || act.Held(InputAction.MoveLeft) || act.Held(InputAction.MoveRight));
@@ -160,8 +162,8 @@ static class CamExit
             s_walking = walking;
             if (!Active || input is null) return;
             if (input.WasPressed(MouseButton.Right)) { Ask("right click"); return; }
-            if (input.WasPressed(global::Meitou.Game.Host.Input.Key.Escape) && !PzaUi.Typing) { Ask("Esc"); return; }
-            if (fresh && !PzaUi.Typing) Ask("walking key");
+            if (input.WasPressed(global::Meitou.Game.Host.Input.Key.Escape) && !PzaUi.Typing && !TextInputFocused) { Ask("Esc"); return; }
+            if (fresh && !PzaUi.Typing && !TextInputFocused) Ask("walking key");
         }
         catch (Exception e)
         {

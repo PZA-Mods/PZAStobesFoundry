@@ -21,7 +21,7 @@ public static class BuildingDamage
     public static float Scale(byte fx) => fx switch
     {
         2 => 3f,
-        9 => 2.5f,
+        9 or AirBombs.Fx => 2.5f,
         16 => 4f,   // 0.17.0: a ballistic missile
         1 or 6 or 13 or 14 => 1.5f,   // 13, 14: the field and howitzer shells' own look since 0.14.1, the same weight on walls
         _ => 0f,

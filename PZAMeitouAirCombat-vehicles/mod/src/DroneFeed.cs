@@ -15,30 +15,102 @@ using Meitou.Simulation;
 
 namespace PZA.AirCombat.Meitou;
 
-/// <summary>The loitering drone for other mods (PZA's NarkOS): launch it, fire, recall it, open the feed, pick the guidance. Version 2.</summary>
+/// <summary>The loitering drone for other mods (PZA's NarkOS): launch, move, slew, PTRK lock, LaserBus PRF, TopAttack/Direct profile, telemetry, fire, recall. Version 3.</summary>
 public static class DroneApi
 {
-    public const int Version = 2;
-    internal static readonly ConcurrentQueue<(string Ask, Vector3 At, string Mode)> Asks = new();
+    public const int Version = 3;
+    internal static readonly ConcurrentQueue<(string Ask, int Drone, Vector3 At, string Mode, int Arg)> Asks = new();
     const int MaxAsks = 64;
 
-    static void Ask(string ask, Vector3 at = default, string mode = "")
+    internal static void Clear()
     {
-        if (Asks.Count < MaxAsks) Asks.Enqueue((ask, at, mode));
+        while (Asks.TryDequeue(out _)) { }
+    }
+
+    static void Ask(string ask, int drone = 0, Vector3 at = default, string mode = "", int arg = 0)
+    {
+        if (Asks.Count < MaxAsks) Asks.Enqueue((ask, drone, at, mode, arg));
     }
 
     /// <summary>Launch a drone from the first selected character (or the leader) to circle (x, z) (world units); NaN: where the camera looks.</summary>
     public static string Launch(float x, float z)
     {
-        Ask("launch", float.IsFinite(x) && float.IsFinite(z) ? new Vector3(x, float.NaN, z) : new Vector3(float.NaN));
+        Ask("launch", 0, float.IsFinite(x) && float.IsFinite(z) ? new Vector3(x, float.NaN, z) : new Vector3(float.NaN));
         return "drone launching";
+    }
+
+    /// <summary>Version 3: launch a drone with a specific munition rack loadout (hellfire, thermo, dagr).</summary>
+    public static string LaunchLoadout(float x, float z, string loadout)
+    {
+        if (LaserRules.ParseLoadout(loadout) is not { } lo) return "loadout: hellfire, thermo or dagr";
+        Ask("launch", 0, float.IsFinite(x) && float.IsFinite(z) ? new Vector3(x, float.NaN, z) : new Vector3(float.NaN), "", (int)lo);
+        return $"drone launching ({LaserRules.LoadoutTag(lo)})";
     }
 
     /// <summary>Version 2: drone <paramref name="drone"/> (0: the feed's, else the first one up) as a camera sees it.</summary>
     public static bool Pose(int drone, out Vector3 eye, out Vector3 mark, out string readout) => DroneFeed.Pose(drone, out eye, out mark, out readout);
 
+    /// <summary>Version 3: number of airborne drones right now.</summary>
+    public static int Count() => DroneFeed.DroneCount;
+
+    /// <summary>Version 3: full targeting-pod telemetry for drone <paramref name="drone"/> (0: active/first, or 1-based slot index when negative, or exact drone id when positive).</summary>
+    public static bool Telemetry(int drone, out int id, out Vector3 pos, out Vector3 center, out Vector3 mark,
+        out float fuel, out float fuelMax, out int missiles, out int missilesMax, out float hp, out byte state,
+        out int channel, out bool lasing, out bool occluded, out byte trackMode, out byte profile, out byte loadout,
+        out float tti, out string trackLabel, out string readout) =>
+        DroneFeed.Telemetry(drone, out id, out pos, out center, out mark, out fuel, out fuelMax, out missiles, out missilesMax, out hp, out state,
+            out channel, out lasing, out occluded, out trackMode, out profile, out loadout, out tti, out trackLabel, out readout);
+
+    /// <summary>Version 3: re-anchor a drone's loiter orbit to (x, z) (world units).</summary>
+    public static string Move(int drone, float x, float z)
+    {
+        if (!float.IsFinite(x) || !float.IsFinite(z)) return "bad coordinates";
+        Ask("move", drone, new Vector3(x, float.NaN, z));
+        return $"drone {(drone > 0 ? drone.ToString() : "")} moving".Trim();
+    }
+
+    /// <summary>Version 3: ground-stabilized slew by (dx, dz) world units; breaks PTRK back to ATRK.</summary>
+    public static string Slew(int drone, float dx, float dz)
+    {
+        if (!float.IsFinite(dx) || !float.IsFinite(dz)) return "bad slew";
+        Ask("slew", drone, new Vector3(dx, 0f, dz));
+        return "slewed";
+    }
+
+    /// <summary>Version 3: toggle PTRK point-track lock on the nearest vehicle/behemoth/plane/character under the crosshair.</summary>
+    public static string ToggleTrack(int drone = 0)
+    {
+        Ask("lock", drone);
+        return "track toggled";
+    }
+
+    /// <summary>Version 3: arm (true) or standby (false) the drone's laser designator.</summary>
+    public static string SetLaser(int drone, bool on)
+    {
+        Ask("lase", drone, default, "", on ? 1 : 2);
+        return on ? "laser ARMED" : "laser STBY";
+    }
+
+    /// <summary>Version 3: switch the drone's LaserBus PRF channel (1..4 -> 1681..1684; 0 cycles).</summary>
+    public static string SetChannel(int drone, int ch)
+    {
+        int c = ch == 0 ? 0 : LaserRules.ClampChannel(ch);
+        Ask("channel", drone, default, "", c);
+        return c == 0 ? "channel cycled" : $"laser L{LaserRules.PrfCode(c)}";
+    }
+
+    /// <summary>Version 3: set attack profile (top, dir, or toggle).</summary>
+    public static string SetProfile(int drone, string profile)
+    {
+        string p = (profile ?? "").Trim().ToLowerInvariant();
+        if (p is "" or "toggle") { Ask("profile", drone, default, "", 255); return "profile toggled"; }
+        if (LaserRules.ParseProfile(p) is not { } parsed) return "profile: top or dir";
+        Ask("profile", drone, default, "", (int)parsed);
+        return "profile " + LaserRules.ProfileTag(parsed);
+    }
+
     /// <summary>Fire one guided missile from the feed's drone (or the first one) in the feed's mode, or <paramref name="mode"/> (laser, lock, steer).</summary>
-    public static string Fire(string mode = "") { Ask("fire", default, mode ?? ""); return "fire asked"; }
+    public static string Fire(string mode = "") { Ask("fire", 0, default, mode ?? ""); return "fire asked"; }
 
     /// <summary>Send the drone home.</summary>
     public static string Recall() { Ask("recall"); return "recall asked"; }
@@ -56,6 +128,22 @@ public static class DroneApi
 
     /// <summary>The drones in the air and the feed, one line each.</summary>
     public static string Status() => DroneFeed.StatusText();
+}
+
+public enum PodKey { Track, Laser, Profile, Picture, Channel1, Channel2, Channel3, Channel4 }
+
+/// <summary>The targeting pod's own keys.</summary>
+public static class PodKeys
+{
+    public static PodKey? Of(global::Meitou.Game.Host.Input.Key key) => key switch
+    {
+        global::Meitou.Game.Host.Input.Key.G => PodKey.Track,
+        global::Meitou.Game.Host.Input.Key.L => PodKey.Laser,
+        global::Meitou.Game.Host.Input.Key.V => PodKey.Profile,
+        global::Meitou.Game.Host.Input.Key.T => PodKey.Picture,
+        >= global::Meitou.Game.Host.Input.Key.D1 and <= global::Meitou.Game.Host.Input.Key.D4 => PodKey.Channel1 + (key - global::Meitou.Game.Host.Input.Key.D1),
+        _ => null,
+    };
 }
 
 public static class DroneFeed
@@ -76,6 +164,7 @@ public static class DroneFeed
     static double s_lastNow = double.NaN;
     static int s_frames, s_ridingMissile;
     static DroneView[] s_last = [];
+    static Dot[] s_lastDots = [];
     static string s_note = "";
 
     // Saved player camera state restored when closing the feed
@@ -89,8 +178,39 @@ public static class DroneFeed
     public static Guidance Mode => s_mode;
     public static float Zoom => s_zoom;
     public static int DroneId => s_drone;
+    public static int DroneCount => s_last.Length;
+    public static bool ActiveLaser => PickDrone(s_drone) is { Id: > 0 } d && d.Lasing;
     public static string Note => s_note;
     public static string PolarityName => s_polarity switch { 0 => "WHOT", 1 => "BHOT", _ => "EO" };
+
+    static DroneView PickDrone(int drone)
+    {
+        var v = s_last;
+        if (v.Length == 0) return default;
+        if (drone < 0)
+        {
+            int idx = -drone - 1;
+            return idx >= 0 && idx < v.Length ? v[idx] : default;
+        }
+        int want = drone != 0 ? drone : s_drone;
+        return want != 0 && v.Any(x => x.Id == want) ? v.First(x => x.Id == want) : v[0];
+    }
+
+    static float BestTti(Vector3 target)
+    {
+        var dots = s_lastDots;
+        if (dots.Length == 0 || !AirMath.Ok(target)) return -1f;
+        float best = -1f;
+        for (int i = 0; i < dots.Length; i++)
+        {
+            if (dots[i].Kind != 1 || !dots[i].Player) continue;
+            float t = LaserRules.EstimatedTti(dots[i].Position, dots[i].Velocity, target);
+            if (t >= 0f && (best < 0f || t < best)) best = t;
+        }
+        return best;
+    }
+
+    public static string TrackTag(TrackMode m) => m switch { TrackMode.Point => "PTRK", TrackMode.Coast => "COAST", _ => "ATRK" };
 
     /// <summary>Capture the game host once from ModFrame so we can drive StrategyCamera directly (belly gimbal, no chase-cam).</summary>
     public static void BindHost(ModFrame f)
@@ -118,28 +238,86 @@ public static class DroneFeed
     public static bool Pose(int drone, out Vector3 eye, out Vector3 mark, out string readout)
     {
         (eye, mark, readout) = (default, default, "");
-        var v = s_last;
-        if (v.Length == 0) return false;
-        int want = drone != 0 ? drone : s_drone;
-        var d = want != 0 && v.Any(x => x.Id == want) ? v.First(x => x.Id == want) : v[0];
+        var d = PickDrone(drone);
+        if (d.Id == 0) return false;
         eye = d.At - new Vector3(0, 12f, 0);
         mark = s_active && d.Id == s_drone && s_markInit ? s_mark : (AirMath.Ok(d.Mark) ? d.Mark : new Vector3(d.Center.X, d.At.Y - Drones.Altitude, d.Center.Z));
-        readout = $"DRONE {d.Id} {d.StateName.ToUpperInvariant()}  FUEL {d.Fuel / 60:0.0} MIN  MSL {d.Missiles}/{Drones.MissilesEach}  {Name(s_mode)}";
+        float tti = BestTti(mark);
+        string laser = d.Occluded ? "OCCL" : (d.Lasing ? "ARMED" : "STBY");
+        readout = $"DRONE {d.Id} {d.StateName.ToUpperInvariant()}  L{LaserRules.PrfCode(d.Channel)} {laser}  {TrackTag(d.TrackMode)}  {LaserRules.ProfileTag(d.Profile)}  MSL {d.Missiles}/{d.MissilesMax}"
+            + (tti >= 0f ? $"  TTI {tti:0.0}s" : "");
         return AirMath.Ok(eye);
+    }
+
+    public static bool Telemetry(int drone, out int id, out Vector3 pos, out Vector3 center, out Vector3 mark,
+        out float fuel, out float fuelMax, out int missiles, out int missilesMax, out float hp, out byte state,
+        out int channel, out bool lasing, out bool occluded, out byte trackMode, out byte profile, out byte loadout,
+        out float tti, out string trackLabel, out string readout)
+    {
+        id = 0; pos = center = mark = default;
+        fuel = fuelMax = hp = 0f; missiles = missilesMax = channel = 0;
+        state = trackMode = profile = loadout = 0; lasing = occluded = false; tti = -1f;
+        trackLabel = readout = "";
+        var d = PickDrone(drone);
+        if (d.Id == 0) return false;
+        id = d.Id;
+        pos = d.At;
+        center = d.Center;
+        mark = s_active && d.Id == s_drone && s_markInit ? s_mark : (AirMath.Ok(d.Mark) ? d.Mark : new Vector3(d.Center.X, d.At.Y - Drones.Altitude, d.Center.Z));
+        fuel = d.Fuel;
+        fuelMax = d.FuelFull > 0f ? d.FuelFull : Drones.Fuel;
+        missiles = d.Missiles;
+        missilesMax = d.MissilesMax > 0 ? d.MissilesMax : Drones.MissilesEach;
+        hp = d.Health;
+        state = d.State;
+        channel = d.Channel;
+        lasing = d.Lasing;
+        occluded = d.Occluded;
+        trackMode = (byte)d.TrackMode;
+        profile = (byte)d.Profile;
+        loadout = (byte)d.Loadout;
+        tti = BestTti(mark);
+        trackLabel = d.TrackLabel ?? "";
+        string laser = d.Occluded ? "OCCL" : (d.Lasing ? "ARMED" : "STBY");
+        readout = $"DRONE {d.Id} {d.StateName.ToUpperInvariant()}  L{LaserRules.PrfCode(d.Channel)} {laser}  {TrackTag(d.TrackMode)}  {LaserRules.ProfileTag(d.Profile)}  {LaserRules.LoadoutTag(d.Loadout)} {d.Missiles}/{missilesMax}"
+            + (tti >= 0f ? $"  TTI {tti:0.0}s" : "");
+        return AirMath.Ok(pos);
     }
 
     public static string StatusText()
     {
         var v = s_last;
         if (v.Length == 0) return "no drone in the air" + (s_active ? " (feed open)" : "");
-        return string.Join("\n", v.Select(d => $"drone {d.Id}: {d.StateName}, fuel {d.Fuel / 60:0.0} min, {d.Missiles} missile(s), health {d.Health:0}"
+        return string.Join("\n", v.Select(d =>
+            $"drone {d.Id}: {d.StateName}, {LaserRules.LoadoutTag(d.Loadout)} {d.Missiles}/{d.MissilesMax}, {LaserRules.ProfileTag(d.Profile)}, L{LaserRules.PrfCode(d.Channel)} {(d.Occluded ? "OCCL" : d.Lasing ? "ARMED" : "STBY")}, {TrackTag(d.TrackMode)}{(string.IsNullOrEmpty(d.TrackLabel) ? "" : " " + d.TrackLabel)}, fuel {d.Fuel / 60:0.0} min, hp {d.Health:0}"
             + (d.Id == s_drone && s_active ? $", feed open ({Name(s_mode)})" : "")));
     }
 
     // ---------------------------------------------------------------- input (InputBindings.Resolve postfix, through CamExit)
 
-    static Vector2 s_mouse, s_keys;
+    static Vector2 s_mouse, s_keys, s_slew;
     static float s_wheel;
+
+    static global::Meitou.Game.Host.Input.Key? s_heldKey;
+
+    /// <summary>A pod key going down while the feed is open (never with Shift: those chords are other mods'); true: taken. The keyboard's own repeat is taken and does nothing.</summary>
+    public static bool TakeKey(global::Meitou.Game.Host.Input.Key key, bool shift)
+    {
+        if (!s_active || shift || PodKeys.Of(key) is not { } what) return false;
+        if (FlightView.SeesKeys && s_heldKey == key) return true;
+        s_heldKey = key;
+        switch (what)
+        {
+            case PodKey.Track: DroneApi.ToggleTrack(s_drone); break;
+            case PodKey.Laser: DroneApi.SetLaser(s_drone, !ActiveLaser); break;
+            case PodKey.Profile: DroneApi.SetProfile(s_drone, "toggle"); break;
+            case PodKey.Picture: CyclePolarity(); break;
+            default: DroneApi.SetChannel(s_drone, 1 + (what - PodKey.Channel1)); break;
+        }
+        return true;
+    }
+
+    public static void KeyUp(global::Meitou.Game.Host.Input.Key key) { if (s_heldKey == key) s_heldKey = null; }
 
     /// <summary>Control tick input while the feed is open: WASD slews the ground target, middle/right drag slews, wheel zooms optically.</summary>
     public static void Input(TickInput input, ActionState? act)
@@ -181,6 +359,8 @@ public static class DroneFeed
     {
         if (!s_active) return;
         s_active = false;
+        s_heldKey = null;
+        FlightView.HoldWalk("pza.drone_feed", false);
         s_ridingMissile = 0;
         s_markInit = false;
         s_keys = default;
@@ -199,8 +379,10 @@ public static class DroneFeed
     public static void Frame(AirView view, AirView? before, float alpha, double now, long tick, Action<SimCommand> send, CharacterId pilot, Vector3 cameraTarget)
     {
         s_last = view.Drones;
+        s_lastDots = view.Dots;
         while (DroneApi.Asks.TryDequeue(out var ask)) Api(ask, view, tick, send, pilot, cameraTarget);
         if (!s_active) return;
+        FlightView.HoldWalk("pza.drone_feed", true);   // the walking keys move the crosshair, not the character PZA's WASD mod steers
         var drone = view.Drones.FirstOrDefault(d => d.Id == s_drone);
         if (drone.Id == 0 && s_drone == 0 && view.Drones.Length > 0) drone = view.Drones[0];
         if (drone.Id == 0) { Close("no drone in the air"); return; }
@@ -216,8 +398,8 @@ public static class DroneFeed
         }
         else if (AirMath.Ok(drone.Mark))
         {
-            // Keep terrain Y synced from the simulation's ground lookup while XZ is player-slewed
-            s_mark = new Vector3(s_mark.X, drone.Mark.Y, s_mark.Z);
+            // In PTRK/COAST the simulation tracks the moving target; in ATRK keep terrain Y synced while XZ is player-slewed
+            s_mark = drone.TrackMode != TrackMode.Area ? drone.Mark : new Vector3(s_mark.X, drone.Mark.Y, s_mark.Z);
         }
 
         // Optical zoom via mouse wheel
@@ -226,6 +408,7 @@ public static class DroneFeed
         // Ground-stabilized slewing aligned with current camera facing
         var m = s_mouse; s_mouse = default;
         var k = s_keys;
+        bool slewed = false;
         if (k.LengthSquared() > 1e-4f || m.LengthSquared() > 1e-4f)
         {
             var fwd = new Vector2(-MathF.Sin(s_lastYaw), -MathF.Cos(s_lastYaw));
@@ -236,6 +419,8 @@ public static class DroneFeed
             var off = next - new Vector2(drone.Center.X, drone.Center.Z);
             if (off.Length() > MaxRangeFromCenter) next = new Vector2(drone.Center.X, drone.Center.Z) + Vector2.Normalize(off) * MaxRangeFromCenter;
             s_mark = new Vector3(next.X, s_mark.Y, next.Y);
+            slewed = move.LengthSquared() > 0f;
+            s_slew = move;
         }
 
         // Camera origin: belly gimbal under the drone (or the steered missile's nose)
@@ -264,8 +449,11 @@ public static class DroneFeed
             PlaceCamera(new Vector2(s_mark.X, s_mark.Z), yaw, pitch, dist);
         }
 
-        // Send exact ground mark to the simulation every 3 frames
-        if (++s_frames % 3 == 0) send(new DroneCommand("mark", drone.Id, s_mark, Mode: (byte)s_mode) { Tick = tick + 1 });
+        // Send exact ground mark to the simulation every 3 frames (or break PTRK immediately if player slewed)
+        if (slewed && drone.TrackMode != TrackMode.Area)
+            send(new DroneCommand("slew", drone.Id, new Vector3(s_slew.X, 0f, s_slew.Y)) { Tick = tick + 1 });   // moving the crosshair lets go of a lock
+        else if (++s_frames % 3 == 0 && drone.TrackMode == TrackMode.Area)
+            send(new DroneCommand("mark", drone.Id, s_mark, Mode: (byte)s_mode) { Tick = tick + 1 });
 
         DroneShader.On = true;
         DroneShader.Crt = AirSettings.Now.DroneCrt;
@@ -273,6 +461,10 @@ public static class DroneFeed
         DroneShader.Zoom = s_zoom;
         DroneShader.Mode = (int)s_mode;
         DroneShader.Clock = (float)(now % 10000.0);
+        DroneShader.TrackMode = (int)drone.TrackMode;
+        DroneShader.Lasing = drone.Lasing;
+        DroneShader.Occluded = drone.Occluded;
+        DroneShader.OrbitBearing = MathF.Atan2(at.X - s_mark.X, at.Z - s_mark.Z) - s_lastYaw;
         s_hud = Hud(drone);
     }
 
@@ -284,16 +476,22 @@ public static class DroneFeed
     {
         float alt = d.At.Y - (s_markInit ? s_mark.Y : d.At.Y);
         float range = s_markInit ? Vector3.Distance(d.At, s_mark) / 10f : float.NaN;
-        return $"DRONE {d.Id}   {d.StateName.ToUpperInvariant()}   [{PolarityName}]\nALT {alt / 10:0} M   RNG {(float.IsFinite(range) ? range.ToString("0") : "---")} M\n"
-             + $"FUEL {d.Fuel / 60:0.0} MIN   HP {d.Health:0}\nMSL {d.Missiles}/{Drones.MissilesEach}   {Name(s_mode)}   ZOOM {s_zoom:0.0}x";
+        float tti = BestTti(s_markInit ? s_mark : d.Mark);
+        string laser = d.Occluded ? "OCCLUDED" : (d.Lasing ? "ARMED" : "STBY");
+        string trk = TrackTag(d.TrackMode) + (string.IsNullOrEmpty(d.TrackLabel) ? "" : " [" + d.TrackLabel + "]");
+        return $"DRONE {d.Id}   {d.StateName.ToUpperInvariant()}   [{PolarityName}]   {trk}\n"
+             + $"L {LaserRules.PrfCode(d.Channel)} {laser}   ALT {alt / 10:0} M   RNG {(float.IsFinite(range) ? range.ToString("0") : "---")} M\n"
+             + $"{LaserRules.LoadoutTag(d.Loadout)} {d.Missiles}/{d.MissilesMax}   {LaserRules.ProfileTag(d.Profile)}   {Name(s_mode)}   ZOOM {s_zoom:0.0}x"
+             + (tti >= 0f ? $"   TTI {tti:0.0}S" : "")
+             + $"\nFUEL {d.Fuel / 60:0.0} MIN   HP {d.Health:0}";
     }
 
     /// <summary>The hint strip: concise controls, clear of squad portraits.</summary>
     public static string Hints() => s_mode switch
     {
-        Guidance.Laser => "WASD / Mid-Drag: slew target  |  Wheel: zoom  |  LMB: fire (LASER)  |  RMB: mode  |  T: WHOT/BHOT/EO  |  Esc: exit",
-        Guidance.Lock => "WASD / Mid-Drag: slew target  |  Wheel: zoom  |  LMB: fire (LOCK-ON)  |  RMB: mode  |  T: WHOT/BHOT/EO  |  Esc: exit",
-        _ => "WASD / Mid-Drag: steer missile  |  Wheel: zoom  |  LMB: fire (STEER)  |  RMB: mode  |  T: WHOT/BHOT/EO  |  Esc: exit",
+        Guidance.Laser => "WASD/Mid-Drag: slew  |  Wheel: zoom  |  G: PTRK  |  L: laser  |  V: TOP/DIR  |  1-4: PRF  |  LMB: fire  |  RMB: mode  |  T: FLIR  |  Esc: exit",
+        Guidance.Lock => "WASD/Mid-Drag: slew  |  Wheel: zoom  |  G: PTRK  |  L: laser  |  V: TOP/DIR  |  1-4: PRF  |  LMB: fire (LOCK)  |  RMB: mode  |  T: FLIR  |  Esc: exit",
+        _ => "WASD/Mid-Drag: steer  |  Wheel: zoom  |  G: PTRK  |  L: laser  |  V: TOP/DIR  |  1-4: PRF  |  LMB: fire (STEER)  |  RMB: mode  |  T: FLIR  |  Esc: exit",
     };
 
     /// <summary>The feed overlay's click: left fires, right switches the mode.</summary>
@@ -306,23 +504,41 @@ public static class DroneFeed
         Counters.Add("feed.fire");
     }
 
-    static void Api((string Ask, Vector3 At, string Mode) a, AirView view, long tick, Action<SimCommand> send, CharacterId pilot, Vector3 cameraTarget)
+    static void Api((string Ask, int Drone, Vector3 At, string Mode, int Arg) a, AirView view, long tick, Action<SimCommand> send, CharacterId pilot, Vector3 cameraTarget)
     {
-        int first = s_drone != 0 ? s_drone : view.Drones.FirstOrDefault().Id;
+        int target = a.Drone != 0 ? a.Drone : (s_drone != 0 ? s_drone : view.Drones.FirstOrDefault().Id);
         switch (a.Ask)
         {
             case "launch":
                 var spot = float.IsFinite(a.At.X) ? a.At : cameraTarget;
-                send(new DroneCommand("launch", 0, spot, pilot) { Tick = tick + 1 });
+                send(new DroneCommand("launch", 0, spot, pilot) { Tick = tick + 1, Loadout = (byte)Math.Clamp(a.Arg, 0, 2) });
                 break;
-            case "fire" when first != 0:
+            case "move" when target != 0:
+                send(new DroneCommand("move", target, a.At) { Tick = tick + 1 });
+                break;
+            case "slew" when target != 0:
+                send(new DroneCommand("slew", target, a.At) { Tick = tick + 1 });
+                break;
+            case "lock" when target != 0:
+                send(new DroneCommand("lock", target, s_active && target == s_drone && s_markInit ? s_mark : new Vector3(float.NaN)) { Tick = tick + 1 });
+                break;
+            case "lase" when target != 0:
+                send(new DroneCommand("lase", target) { Tick = tick + 1, Flag = (byte)Math.Clamp(a.Arg, 0, 2) });
+                break;
+            case "channel" when target != 0:
+                send(new DroneCommand("channel", target) { Tick = tick + 1, Channel = (byte)Math.Clamp(a.Arg, 0, LaserRules.Channels) });
+                break;
+            case "profile" when target != 0:
+                send(new DroneCommand("profile", target) { Tick = tick + 1, Profile = (byte)(a.Arg is 0 or 1 ? a.Arg : 255) });
+                break;
+            case "fire" when target != 0:
                 var mode = Parse(a.Mode) ?? s_mode;
-                send(new DroneCommand("fire", first, new Vector3(float.NaN), Mode: (byte)mode) { Tick = tick + 1 });
+                send(new DroneCommand("fire", target, new Vector3(float.NaN), Mode: (byte)mode) { Tick = tick + 1 });
                 break;
-            case "recall" when first != 0:
-                send(new DroneCommand("recall", first) { Tick = tick + 1 });
+            case "recall" when target != 0:
+                send(new DroneCommand("recall", target) { Tick = tick + 1 });
                 break;
-            case "feed": Open(first); break;
+            case "feed": Open(target); break;
             case "unfeed": Close("asked"); break;
         }
     }
@@ -371,6 +587,32 @@ public static class DroneFeed
             if (m5 is not null) m5.Invoke(cam, [pivotXz, yaw, pitch, distance, null]);
         }
         catch (Exception e) when (e is not OutOfMemoryException) { }
+    }
+
+    static bool s_flight;
+    static object? s_flightFollow;
+    static (Vector2 Pivot, float Yaw, float Pitch, float Dist)? s_flightSaved;
+
+    /// <summary>2026-12-25, the aircraft: keeps the game's own camera (what the world loads round) over a point, at the player's own pitch and
+    /// distance; null gives back the follow and the zoom, over the last point.</summary>
+    internal static void FlightCamera((Vector2 Pivot, float Yaw)? to)
+    {
+        if (to is { } t)
+        {
+            if (!s_flight)
+            {
+                s_flight = true;
+                s_flightFollow = SuspendFollow();
+                s_flightSaved = ReadCamera(out var pv, out float y, out float p, out float d) ? (pv, y, p, d) : null;
+            }
+            if (s_flightSaved is { } s) PlaceCamera(t.Pivot, t.Yaw, s.Pitch, s.Dist);
+            return;
+        }
+        if (!s_flight) return;
+        s_flight = false;
+        s_flightSaved = null;
+        RestoreFollow(s_flightFollow);
+        s_flightFollow = null;
     }
 
     static object? SuspendFollow()

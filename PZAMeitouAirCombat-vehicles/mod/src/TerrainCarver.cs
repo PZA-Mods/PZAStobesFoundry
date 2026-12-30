@@ -11,6 +11,8 @@ public sealed class TerrainCarver
 {
     /// <summary>Maximum simultaneous terrain crater patches kept by Foundry (oldest rotates out cleanly).</summary>
     public const int MaxCarved = 24;
+    /// <summary>Its patches' names begin so: only these rotate out, never a railway cut or a runway.</summary>
+    public const string Prefix = "crater_";
     /// <summary>Minimum crater radius (u) worth carving into the 18 u heightmap grid (howitzer/rocket/IED/MIRV/orbital).</summary>
     public const float MinRadius = 36f;
 
@@ -174,14 +176,14 @@ public sealed class TerrainCarver
         if (!any) return;
 
         // Keep total mod patches bounded cleanly within MaxCarved
-        var ids = terrain.Ids;
-        if (ids.Count >= MaxCarved)
+        var ids = terrain.Ids.Where(i => i.StartsWith(Prefix, StringComparison.Ordinal)).ToArray();
+        if (ids.Length >= MaxCarved)
         {
-            for (int k = 0; k <= ids.Count - MaxCarved; k++)
+            for (int k = 0; k <= ids.Length - MaxCarved; k++)
                 terrain.Remove(ids[k]);
         }
 
-        string id = $"crater_{++_nextId}_{(int)(c.Seed * 100f)}";
+        string id = $"{Prefix}{++_nextId}_{(int)(c.Seed * 100f)}";
         if (terrain.Set(new TerrainPatch(id, col0, row0, cols, rows, raw, owned)))
             Counters.Add("terrain.crater_carved");
     }

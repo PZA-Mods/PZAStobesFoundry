@@ -23,6 +23,8 @@ public sealed record VehicleTarget(int Id, string Def, Vector3 Position, Quatern
 {
     /// <summary>0.17.18: who sits in each seat (VehicleSnapshot.Riders, by seat; CharacterId.None for an empty one).</summary>
     public CharacterId[] Riders { get; init; } = [];
+    /// <summary>2026-12-27: the seat that steers (-1: not known).</summary>
+    public int DriverSeat { get; init; } = -1;
     /// <summary>The aim point: the vehicle's origin (VehicleFramework: the middle of its body box).</summary>
     public Vector3 Aim => Position;
 }
@@ -167,7 +169,7 @@ public sealed class VehicleLink
             else crew = riders.FirstOrDefault(r => !r.IsNone);
         }
         return new VehicleTarget(id, _defId?.GetValue(def) as string ?? "?", pos, rot, Shape(def), air, above,
-            _health?.GetValue(v) is float h ? h : 1f, _brokenP?.GetValue(v) is true, _destroyed?.GetValue(v) is true, crew) { Riders = seats };
+            _health?.GetValue(v) is float h ? h : 1f, _brokenP?.GetValue(v) is true, _destroyed?.GetValue(v) is true, crew) { Riders = seats, DriverSeat = _driverSeat?.GetValue(def) is int steers ? steers : -1 };
     }
 
     /// <summary>A definition's boxes, half sizes, once per definition: the main body box at the origin, then its BodyBoxes.</summary>

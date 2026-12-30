@@ -17,7 +17,7 @@ public static class FoundryCrt
     public const int CellW = 6;
 
     static string s_folder = "";
-    static bool s_font;
+    static bool s_font, s_small, s_half;   // the font, the one with small letters, and whether that one writes now
     public static string Left = "", Row = "", Inverse = "", Solid = "", Glass = "", InverseRow = "", Screen = "", Thin = "", Lit = "";
 
     public static string File(string name) => Path.Combine(s_folder, name);
@@ -25,8 +25,10 @@ public static class FoundryCrt
     public static void Register(UiRegistration reg, string modFolder)
     {
         s_folder = Path.Combine(modFolder, "ui");
-        try { s_font = reg.AddFallbackFont(File("foundry5x8.ttf")); }
+        try { s_font |= reg.AddFallbackFont(File("foundry5x8.ttf")); }
         catch (Exception e) { Log.Exception("crt.font", e); }
+        try { s_small |= reg.AddFallbackFont(File("foundry5x8s.ttf")); }
+        catch (Exception e) { Log.Exception("crt.smallfont", e); }
         Log.Line(s_font ? "panel: the dot font is in" : "panel: no dot font, the game's font instead");
         var lit = new Vector4(0.9f, 0.93f, 1f, 0.24f);
         Left = reg.RegisterStyle("crt.left", new UiStyle { Text = Pale });
@@ -49,7 +51,7 @@ public static class FoundryCrt
         {
             char ch = text[i] switch { '\u2014' or '\u2013' => '-', '\u2019' => '\'', '\u2026' => '.', '\u25CF' => '*', '\u25A0' => '#', '\u00A0' => ' ', var c => c };
             if (ch is < ' ' or > '~') return null;
-            made[i] = (char)(0xE000 + ch);
+            made[i] = (char)((s_half ? 0xE100 : 0xE000) + ch);
         }
         return new string(made);
     }
@@ -77,36 +79,79 @@ public static class FoundryCrt
     public static float Dot(float height) => !float.IsFinite(height) || height < 1f ? 2f
         : height >= 1000f ? MathF.Max(2f, MathF.Round(height / 540f)) : MathF.Max(1f, MathF.Floor(height / 54f) / 10f);
 
+    /// <summary>A dot's size at the player's panel size (the same as PZA's Duneboard): large is the drawing's own (4 pixels at 2160 lines), medium three
+    /// quarters of it, small five eighths (2.5 at 2160, 1.25 at 1080: capitals 8.75 pixels high, the least that reads well).</summary>
+    public static float Dot(float height, PanelSize size) => size switch
+    {
+        PanelSize.Medium => MathF.Round(Dot(height) * 7.5f) / 10f,
+        PanelSize.Small => MathF.Round(Dot(height) * 12.5f) / 20f,
+        _ => height >= 1000f && float.IsFinite(height) ? MathF.Min(Dot(height), MathF.Floor(height / 54f) / 10f) : Dot(height),   // never rounded up: at 1440 lines the page was higher than the screen
+    };
+
     static float s_scaleFor = -1f, s_scale = 1f;
     static bool s_fits;
+    static int s_again;
+    static readonly string s_probe = new('\uE04D', 10), s_probeHalf = new('\uE14D', 10);
 
-    /// <summary>The text scale at which the dot font's dots are <paramref name="dot"/> pixels: found by measuring (Meitou rounds a font to whole pixels an
-    /// em, ten dots). False when the measured font is not ours (then the game's font writes everything).</summary>
+    /// <summary>The text scale at which the dot font's dots are <paramref name="dot"/> pixels: found by measuring (<see cref="FitScale"/>). False when the
+    /// measured font is not ours (then the game's font writes everything). It looks again when the size it settled on no longer measures right (the game's
+    /// font size or interface scale was changed), and now and then after it failed.</summary>
     public static bool Calibrate(UiFrameContext c, float dot)
     {
-        float key = dot + ((int)c.Mode) * 1000f;
-        if (key == s_scaleFor) return s_fits;
-        s_scaleFor = key;
-        s_fits = false;
-        float em = 10f * dot;
-        s_scale = em / 13.9f;
         if (!s_font) return false;
-        const string probe = "\uE04D\uE04D\uE04D\uE04D\uE04D\uE04D\uE04D\uE04D\uE04D\uE04D";
-        float one = c.Measure(probe).X / 6f;
-        if (one <= 0f) return s_fits = true;   // nobody draws (a headless host): the guess will do
-        float lo = 0f, hi = 0f;
-        for (int i = 0; i <= 24; i++)
+        float key = dot + ((int)c.Mode) * 1000f, want = 60f * dot;   // ten letters, six dots each
+        if (key == s_scaleFor)
         {
-            float s = em / one * (0.9f + 0.2f * i / 24f);
-            if (MathF.Abs(c.Measure(probe, scale: s).X - 6f * em) > 0.75f) continue;
-            if (lo == 0f) lo = s;
-            hi = s;
+            if (++s_again < 90) return s_fits;
+            s_again = 0;
+            if (s_fits && c.Measure(s_half ? s_probeHalf : s_probe, scale: s_scale).X is var w && (w <= 0f || MathF.Abs(w - want) <= 0.75f)) return true;
         }
-        s_fits = lo > 0f;
-        if (s_fits) s_scale = (lo + hi) / 2f;
-        Log.Line($"panel: a dot is {dot:0.0} px, text scale {s_scale:0.000}{(s_fits ? "" : " (the dot font did not measure right: the game's font instead)")}");
+        bool first = key != s_scaleFor, was = s_fits;
+        float old = s_scale;
+        s_scaleFor = key;
+        s_half = false;
+        (s_fits, s_scale) = FitScale(s => c.Measure(s_probe, scale: s).X, want, dot / 1.39f);
+        if (!s_fits && s_small)   // under the game's smallest text: the font whose letters are half as big in the em
+        {
+            (s_fits, s_scale) = FitScale(s => c.Measure(s_probeHalf, scale: s).X, want, 2f * dot / 1.39f);
+            s_half = s_fits;
+        }
+        if (first || was != s_fits || MathF.Abs(old - s_scale) > 0.01f)
+            Log.Line($"panel: a dot is {dot:0.00} px{(s_half ? " (small letters)" : "")}, text scale {s_scale:0.000}{(s_fits ? "" : $" (the dot font did not measure right, {c.Measure(s_probe, scale: s_scale).X:0.0} px for {want:0}: the game's font instead)")}");
         return s_fits;
     }
+
+    /// <summary>
+    /// The scale at which <paramref name="width"/> is <paramref name="want"/>, from a first <paramref name="guess"/>. The width grows with the scale, in
+    /// steps (whole pixels an em) and only from some smallest size up: 0.32.0, at 2160 lines Meitou draws no letter smaller than twice the 1080 size, so a
+    /// scale of 1 measured far too wide and the search began in the wrong place. So: begin at the guess, go by the ratio, then take the middle of the step.
+    /// </summary>
+    public static (bool Fits, float Scale) FitScale(Func<float, float> width, float want, float guess)
+    {
+        const float close = 0.75f;
+        float s = guess, w = width(s);
+        if (w <= 0f) return (true, guess);   // nobody draws (a headless host): the guess will do
+        for (int i = 0; i < 12 && MathF.Abs(w - want) > close; i++)
+        {
+            float next = Math.Clamp(s * want / w, guess * 0.2f, guess * 5f);
+            if (next == s) break;
+            (s, w) = (next, width(next));
+            if (w <= 0f) return (false, guess);
+        }
+        if (MathF.Abs(w - want) > close)
+        {
+            float near = s;
+            for (int i = -75; i <= 75 && MathF.Abs(w - want) > close; i++) (s, w) = (near * (1f + i * 0.002f), width(near * (1f + i * 0.002f)));   // finer than the widths that will do
+            if (MathF.Abs(w - want) > close) return (false, guess);
+        }
+        float lo = s, hi = s;
+        for (int i = 1; i <= 12 && MathF.Abs(width(s * (1f - i * 0.004f)) - want) <= close; i++) lo = s * (1f - i * 0.004f);
+        for (int i = 1; i <= 12 && MathF.Abs(width(s * (1f + i * 0.004f)) - want) <= close; i++) hi = s * (1f + i * 0.004f);
+        return (true, (lo + hi) / 2f);
+    }
+
+    /// <summary>Whether <paramref name="text"/> is drawn in the dot font now.</summary>
+    public static bool Dots(string text) => s_fits && Encode(text) is not null;
 
     /// <summary>A text at <paramref name="x"/>, <paramref name="y"/> (its capitals' top left), in dots font or, when it has other letters, the game's.</summary>
     public static UiNode Text(string id, string text, float x, float y, float dot, Vector4 colour, float width = 0)
@@ -171,7 +216,7 @@ public static class FoundryCrt
             }
             return;
         }
-        float dot = Dot(c.Viewport.Height);
+        float dot = Dot(c.Viewport.Height, AirSettings.Now.PanelSize);   // the panel's own: another size beside it would be measured anew at every picture
         Calibrate(c, dot);
         float w = MathF.Round((Math.Max(first.Length, second.Length) * CellW + 24) * dot), x = MathF.Round((c.Viewport.Width - w) / 2), top = MathF.Round(31 * dot);
         root.Children.Add(Box(id + "b", Glass, x, top, w, 36 * dot));

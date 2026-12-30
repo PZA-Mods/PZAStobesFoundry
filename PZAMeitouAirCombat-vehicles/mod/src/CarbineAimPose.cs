@@ -62,6 +62,8 @@ public static class CarbineAimPose
 
     /// <summary>True while procedural ADS aim pitch is writing an upright <c>Live.Bones</c> pose for this draw key (for LEAF / ActiveRagdollApi).</summary>
     public static bool IsActive(long drawKeyMasked) => s_published.ContainsKey(drawKeyMasked & KeyMask);
+    /// <summary>The same for the ragdoll and cloth mods, with the pilots at their sticks (PilotPose).</summary>
+    static bool Upright(long key) => IsActive(key) || PilotPose.Holds(key) || PistolPose.Holds(key);
 
     static void EnsureActiveRagdollLink()
     {
@@ -71,7 +73,7 @@ public static class CarbineAimPose
         {
             var api = AccessTools.TypeByName("PZA.ActiveRagdoll.Meitou.ActiveRagdollApi");
             var reg = api?.GetMethod("RegisterUprightPose", BindingFlags.Public | BindingFlags.Static, null, [typeof(Func<long, bool>)], null);
-            reg?.Invoke(null, [(Func<long, bool>)IsActive]);
+            reg?.Invoke(null, [(Func<long, bool>)Upright]);
         }
         catch { }
     }
@@ -93,7 +95,7 @@ public static class CarbineAimPose
             for (int i = 0; i < carbines.Length; i++)
             {
                 var c = carbines[i];
-                if (!c.Held || !c.Ads || c.Id.IsNone) continue;
+                if (!c.Held || !c.Ads || c.Pistols || c.Id.IsNone) continue;
                 // Prefer WASD's exact 3D crosshair aim point (CarbineAim) from shooter shoulder height (+14 u);
                 // StrategyCamera's CameraTarget is a ground-level orbit pivot and does not follow vertical ADS mouse pitch.
                 float targetPitch = c.HasAim

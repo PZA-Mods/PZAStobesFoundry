@@ -275,7 +275,7 @@ public sealed class BepuCollapseSim : IDisposable
                 if (!ch.Impacted && ch.Released && ch.PrevVelY < -35f && vy > -15f && pose.Position.Y < col.BasePos.Y + 18f)
                 {
                     ch.Impacted = true;
-                    string dust = context.GroundEffect(pose.Position) ?? "Dustkick01";
+                    string dust = GroundDust.At(context, pose.Position);
                     context.PlayEffect(dust, EffectAnchor.At(pose.Position).Sized(ch.Heavy ? 2.2f : 1.4f), 0.9f);
                     if (ch.Heavy)
                         onHeavyImpact?.Invoke(pose.Position, 85f, 0.75f, true);

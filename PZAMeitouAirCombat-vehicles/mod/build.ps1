@@ -11,7 +11,10 @@ param(
     [switch]$Fuzz,
     [string]$MeitouDir = "",
     [string]$NetMeitouDir = "",
-    [string]$RunOn = ""
+    [string]$RunOn = "",
+    # a folder with stand-in sounds for the user's own game only (no licence to pass them on): staged with a marker file that the release guard refuses.
+    # Never set by a release: without it the Gutterhog has its normal cannon.
+    [string]$PrivateSounds = ""
 )
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -48,6 +51,13 @@ Copy-Item (Join-Path $here "meitou.json") $stage -Force
 New-Item -ItemType Directory -Force (Join-Path $stage "sounds") | Out-Null
 Copy-Item (Join-Path $here "sounds\*.wav") (Join-Path $stage "sounds") -Force
 Copy-Item (Join-Path $here "sounds\CREDITS.txt") (Join-Path $stage "sounds") -Force
+# in the mod only, never in the public source (their licence; sounds-mod-only\README.txt); a source tree without them builds too: the normal cannon plays
+if (Test-Path (Join-Path $here "sounds-mod-only")) { Copy-Item (Join-Path $here "sounds-mod-only\*.wav") (Join-Path $stage "sounds") -Force }
+if ($PrivateSounds) {
+    if ($Check) { throw "-PrivateSounds is for the user's own game only, never for a release check" }
+    Copy-Item (Join-Path $PrivateSounds "plane_*.wav") (Join-Path $stage "sounds") -Force
+    Set-Content (Join-Path $stage "sounds\PRIVATE-DO-NOT-SHIP.txt") "Holds recordings without a known licence, for the user's own game only. Not for the Workshop, GitHub or anybody else." -Encoding ascii
+}
 # 0.17.37: the vest run's cue sheet (Shift + -); behemoth_cue.txt is the player's own file and is not shipped (an install would overwrite it)
 Copy-Item (Join-Path $here "vest_cue.txt") $stage -Force
 New-Item -ItemType Directory -Force (Join-Path $stage "models") | Out-Null

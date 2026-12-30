@@ -46,25 +46,36 @@ public struct MissileState
     public bool Locked;
     /// <summary>The largest turn rate commanded so far (rad/s), and the closest it has come to the target (u): the log's evidence.</summary>
     public float PeakTurn, ClosestSeen;
+    /// <summary>Inertial-only guidance (IOG) memory when laser LOS drops mid-flight: extrapolates and re-locks if the beam returns.</summary>
+    public Vector3 LastSeenPos, LastSeenVel;
+    public bool HasMemory;
+    public float LostAge;
 }
 
 public static class Missile
 {
-    /// <summary>A missile leaving its rail at <paramref name="from"/>, pointed at <paramref name="aim"/>.</summary>
-    public static MissileState Launch(MissileSpec spec, Vector3 from, Vector3 aim)
+    /// <summary>A missile leaving its rail at <paramref name="from"/>, pointed at <paramref name="aim"/> (or lofted for ground TopAttack).</summary>
+    public static MissileState Launch(MissileSpec spec, Vector3 from, Vector3 aim, bool topAttack = false, float groundBelowLauncher = float.NaN)
     {
-        var dir = aim - from;
+        var dir = topAttack ? LaserRules.LaunchDirection(from, aim, true, groundBelowLauncher) : (aim - from);
         dir = dir.LengthSquared() > 1e-6f && AirMath.Ok(dir) ? Vector3.Normalize(dir) : Vector3.UnitY;
         return new MissileState { Position = from, Velocity = dir * spec.TopSpeed * spec.RailShare, ClosestSeen = float.MaxValue };
     }
 
     /// <summary>
     /// One step of <paramref name="dt"/> s. The speed follows the motor (boost, then drag); while the target is inside the seeker's cone and lock
-    /// range the velocity is turned by N times the line of sight's rate (pure PN, capped at TurnMax, only the part across the velocity turns it);
-    /// outside it the missile flies straight (Locked false). Then the proximity fuse looks along the whole step (C4). Returns Fused (with the miss
-    /// and the share of the step where it burst), Spent (too slow or too old), or Flying. A null target: no seeker this step.
+    /// range the velocity is turned by APN + optional Ryoo-Cho-Tahk TopAttack BPN (capped at TurnMax, only the part across the velocity turns it);
+    /// if <paramref name="target"/> drops out mid-flight after lock (<c>HasMemory</c>), IOG extrapolates up to <c>LaserRules.MaxCoastSeconds * 2</c>
+    /// and re-locks automatically when the laser returns inside <c>spec.Cone</c>. Returns Fused, Spent, or Flying.
     /// </summary>
-    public static (Outcome What, float Miss, float U) Step(ref MissileState m, MissileSpec spec, Vector3? target, Vector3 targetVel, float dt)
+    public static (Outcome What, float Miss, float U) Step(
+        ref MissileState m,
+        MissileSpec spec,
+        Vector3? target,
+        Vector3 targetVel,
+        float dt,
+        Vector3 targetAcc = default,
+        bool topAttack = false)
     {
         if (!(dt > 0) || !float.IsFinite(dt)) return (Outcome.Flying, float.MaxValue, 0f);
         dt = MathF.Min(dt, 0.25f);
@@ -74,21 +85,53 @@ public static class Missile
         m.Velocity = m.Velocity.LengthSquared() > 0 ? Vector3.Normalize(m.Velocity) * speed : Vector3.UnitY * speed;
 
         m.Locked = false;
+        Vector3? guidePos = null;
+        Vector3 guideVel = Vector3.Zero;
+        Vector3 guideAcc = Vector3.Zero;
+        bool liveTarget = false;
+
         if (target is { } tp && AirMath.Ok(tp) && AirMath.Ok(targetVel))
         {
-            var r = tp - m.Position;
-            m.ClosestSeen = MathF.Min(m.ClosestSeen, r.Length());
-            if (r.Length() <= spec.LockRange && AirMath.Angle(m.Velocity, r) <= spec.Cone)
+            liveTarget = true;
+            guidePos = tp;
+            guideVel = targetVel;
+            guideAcc = AirMath.Ok(targetAcc) ? targetAcc : Vector3.Zero;
+            m.LastSeenPos = tp;
+            m.LastSeenVel = targetVel;
+            m.HasMemory = true;
+            m.LostAge = 0f;
+        }
+        else if (m.HasMemory && m.LostAge <= LaserRules.MaxCoastSeconds * 2.5f)
+        {
+            m.LostAge += dt;
+            var mem = m.LastSeenPos + m.LastSeenVel * m.LostAge;
+            if (AirMath.Ok(mem))
             {
-                m.Locked = true;
-                Steer(ref m, spec, r, targetVel - m.Velocity, dt);
+                guidePos = mem;
+                guideVel = m.LastSeenVel;
             }
-            var (miss, u) = AirMath.Closest(m.Position - tp, (m.Velocity - targetVel) * dt);
-            if (miss <= spec.Fuse)
+        }
+
+        if (guidePos is { } gp)
+        {
+            var r = gp - m.Position;
+            if (liveTarget) m.ClosestSeen = MathF.Min(m.ClosestSeen, r.Length());
+            // During TopAttack midcourse climb, the missile intentionally pitches up above direct LOS up to Cone + 0.45 rad
+            float maxCone = topAttack ? MathF.Min(MathF.PI * 0.85f, spec.Cone + 0.55f) : spec.Cone;
+            if (r.Length() <= spec.LockRange && AirMath.Angle(m.Velocity, r) <= maxCone)
             {
-                m.Position += m.Velocity * (dt * u);
-                m.Age += dt * u;
-                return (Outcome.Fused, miss, u);
+                m.Locked = liveTarget;
+                Steer(ref m, spec, r, guideVel - m.Velocity, guideAcc, topAttack, dt);
+            }
+            if (liveTarget)
+            {
+                var (miss, u) = AirMath.Closest(m.Position - gp, (m.Velocity - guideVel) * dt);
+                if (miss <= spec.Fuse)
+                {
+                    m.Position += m.Velocity * (dt * u);
+                    m.Age += dt * u;
+                    return (Outcome.Fused, miss, u);
+                }
             }
         }
         m.Position += m.Velocity * dt;
@@ -96,9 +139,18 @@ public static class Missile
         return (Outcome.Flying, float.MaxValue, 0f);
     }
 
-    /// <summary>Pure PN: turn rate N * Omega, across the velocity only, capped at TurnMax.</summary>
-    static void Steer(ref MissileState m, MissileSpec spec, Vector3 r, Vector3 vr, float dt)
+    /// <summary>Pure PN / APN / Ryoo-Cho-Tahk BPN: turn rate across the velocity only, capped at TurnMax.</summary>
+    static void Steer(ref MissileState m, MissileSpec spec, Vector3 r, Vector3 vr, Vector3 targetAcc, bool topAttack, float dt)
     {
+        if (topAttack || (AirMath.Ok(targetAcc) && targetAcc.LengthSquared() > 1e-4f))
+        {
+            var gcmd = LaserRules.GuidanceRate(m.Velocity, r, vr, targetAcc, spec.Navigation, spec.TurnMax, topAttack);
+            float cmdRate = gcmd.Length();
+            if (!float.IsFinite(cmdRate) || !(cmdRate > 0f)) return;
+            m.PeakTurn = MathF.Max(m.PeakTurn, MathF.Min(cmdRate, spec.TurnMax));
+            m.Velocity = AirMath.Rotate(m.Velocity, gcmd, dt);
+            return;
+        }
         var (omega, _) = AirMath.LineOfSight(r, vr);
         var cmd = omega * spec.Navigation;
         var along = Vector3.Normalize(m.Velocity);

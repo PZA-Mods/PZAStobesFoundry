@@ -45,6 +45,8 @@ public readonly record struct MountView(int Id, Vector3 At, float Yaw, Vector3 A
     public int Vehicle { get; init; }
     /// <summary>0.29.0: a turret the player built on a wall (Mounts.WallRecord): the game draws and mans it.</summary>
     public bool OnWall { get; init; }
+    /// <summary>0.44.0: one of the carrier's own guns (Core\ShipGuns.cs).</summary>
+    public bool OnShip => ShipGuns.Is(Id);
     /// <summary>The small flak (AirFrame.VehicleFlakScale): on a vehicle or a wall.</summary>
     public bool Small => Vehicle > 0 || OnWall;
     public long FiredTick { get; init; } = -1;
@@ -114,6 +116,9 @@ public sealed class Mounts
         public float Turn;
         public bool Small => Vehicle > 0 || Site is not null;
         public float NpcIdle;
+        /// <summary>0.44.0: the carrier it stands on (null: none), and the tick its player was last told that she is in the way.</summary>
+        public Deck? Ship;
+        public long StoppedSaid = -1000;
     }
 
     /// <summary>0.17.18: FoundryApi.AttachMount: a gun of <paramref name="kind"/> on vehicle <paramref name="vehicle"/>'s seat
@@ -123,7 +128,7 @@ public sealed class Mounts
     {
         if (vehicle <= 0 || seat < 0 || !AirMath.Ok(offset) || !float.IsFinite(localYaw)) { Counters.Add("vmount.refused"); return 0; }
         if (_mounts.Find(o => o.Vehicle == vehicle && o.Seat == seat) is { } already) return already.Id;
-        if (_mounts.Count(o => o.Site is null) >= MaxMounts) { Counters.Add("vmount.refused_cap"); return 0; }
+        if (_mounts.Count(o => o.Site is null && !ShipGuns.Is(o.Id)) >= MaxMounts) { Counters.Add("vmount.refused_cap"); return 0; }
         var m = new Mount { Id = ++_next, Kind = kind, Vehicle = vehicle, Seat = seat, Offset = offset, LocalYaw = localYaw, At = new Vector3(float.NaN) };
         (m.Pitch, m.AimYaw) = (kind == GunKind.Flak ? 0.6f : 0.1f, 0f);
         _mounts.Add(m);
@@ -329,7 +334,9 @@ public sealed class Mounts
     /// <summary>Where the catapult's crew stands in the cart's frame: by the winch, left of the arm (u).</summary>
     public static readonly Vector3 CatapultCrew = new(-14f, 0f, -18f);
 
-    public static CarrierId CarrierOf(int mount) => CarrierId.Of("pza.aircombat", 1000 + mount);
+    public static CarrierId CarrierOf(int mount) => CarrierId.Of("pza.aircombat", FirstCarrier + mount);
+    /// <summary>The mounts' carrier numbers start here; the aircraft's is far under it.</summary>
+    public const int FirstCarrier = 1000;
     public static string TurretKey(int mount) => $"pza.aircombat.mount{mount}";
 
     public void Command(World world, MountCommand c, Action<string> note)
@@ -345,6 +352,10 @@ public sealed class Mounts
             case "man" or "leave" or "remove" or "job" or "lift" or "setdown" when Find(c.Mount) is { Site: not null } wm:
                 note($"{c.Ask} refused: gun {wm.Id} is the wall turret {wm.Site}: the game mans and dismantles it");
                 Say(true, "This gun is a turret you built: man it and take it down as you would a harpoon turret.", []);
+                break;
+            case "remove" or "lift" when ShipGuns.Is(c.Mount) && Find(c.Mount) is { } sm:
+                note($"{c.Ask} refused: {Name(sm.Kind)} {sm.Id} belongs to the carrier");
+                Say(true, ShipOwn, []);
                 break;
             case "testcage":   // our own test runs only (AirConsole.Testing): marked as the game marks someone in a cage
                 if (world.Characters.TryResolveNext(c.Gunner, out int caged)) world.Characters.Cold(caged)!.InSomething = global::Meitou.Simulation.Locks.HeldState.Imprisoned;
@@ -377,11 +388,68 @@ public sealed class Mounts
         }
     }
 
+    #region The carrier's guns (0.44.0)
+
+    const string ShipOwn = "This gun belongs to the carrier: it comes and goes with her.", NotAboard = "Go aboard the carrier first to man her guns.",
+        ShipInWay = "The carrier herself is in the way of that shot.";
+
+    /// <summary>Each step: her guns stand on her deck, and nowhere without her. From a save they are there already, under the same ids.</summary>
+    public void Fit(World world, Deck? ship, Action<string> note)
+    {
+        if (ship is null) { ShipGone(world, note); return; }
+        _mounts.RemoveAll(m => ShipGuns.Is(m.Id) && m.Id - ShipGuns.FirstId >= ShipGuns.Elder.Length);
+        int added = 0;
+        for (int i = 0; i < ShipGuns.Elder.Length; i++)
+        {
+            var g = ShipGuns.Elder[i];
+            float yaw = (float)Flight.Wrap(ship.Yaw + g.Turn);
+            var m = Find(ShipGuns.FirstId + i);
+            if (m is null || m.Kind != g.Kind)
+            {
+                if (m is not null) _mounts.Remove(m);
+                float pitch = g.Kind == GunKind.Flak ? 0.6f : 0.1f;
+                _mounts.Add(m = new Mount { Id = ShipGuns.FirstId + i, Kind = g.Kind, AimYaw = yaw, Pitch = pitch, Aim = MountAim.Dir(yaw, pitch) });
+                added++;
+            }
+            (m.Ship, m.At, m.Yaw) = (ship, ship.Place(g.Spot), yaw);
+        }
+        if (added == 0) return;
+        Counters.Add("ship.guns");
+        note($"ship {ship.Id}: {added} gun(s) on her deck");
+    }
+
+    /// <summary>She is about to go (Planes.TakeShip): her crews get up first, so they are put ashore with everybody else.</summary>
+    public void ShipGone(World world, Action<string> note)
+    {
+        if (!_mounts.Any(m => ShipGuns.Is(m.Id))) return;
+        foreach (var m in _mounts.Where(m => ShipGuns.Is(m.Id)).ToArray())
+        {
+            if (!m.Gunner.IsNone) Leave(world, m, "off the carrier's gun", note);
+            UnassignAll(world, m.Id);
+            _mounts.Remove(m);
+        }
+        Counters.Add("ship.guns_gone");
+        note("the carrier's guns went with her");
+    }
+
+    /// <summary>Whether this character sits at one of her guns (they are aboard, though held).</summary>
+    public bool MansShip(CharacterId who) => _mounts.Any(m => ShipGuns.Is(m.Id) && m.Gunner == who);
+
+    void SayStopped(World world, Mount m)
+    {
+        Counters.Add("ship.gun_stopped");
+        if (world.Tick - m.StoppedSaid < 90) return;
+        m.StoppedSaid = world.Tick;
+        Say(true, ShipInWay, []);
+    }
+
+    #endregion
+
     void Place(World world, MountCommand c, Action<string> note)
     {
         var at = c.At;
         if (float.IsNaN(at.Y)) at.Y = world.Walkability.GroundHeight(at.X, at.Z, 100000f);
-        int placed = _mounts.Count(o => o.Site is null);
+        int placed = _mounts.Count(o => o.Site is null && !ShipGuns.Is(o.Id));
         if (!AirMath.Ok(at) || placed >= MaxMounts)
         {
             note("mount refused: " + (placed >= MaxMounts ? "too many" : "no ground there"));
@@ -396,6 +464,10 @@ public sealed class Mounts
         note($"{Name(kind)} {_next} placed at {AirSystem.V(at)}");
         Say(false, "{1} {2} placed. Right-click it to man it.", [Name(kind), _next.ToString()]);
     }
+
+    /// <summary>0.49.4: who mans gun <paramref name="id"/> (None: nobody); null when there is no such gun.</summary>
+    public CharacterId? GunnerOf(int id) => Find(id)?.Gunner;
+    public Vector3 PlaceOf(int id) => Find(id)?.At ?? default;
 
     void Man(World world, MountCommand c, Action<string> note)
     {
@@ -412,6 +484,13 @@ public sealed class Mounts
             Say(true, "The gun is being carried: set it down first.", []);
             return;
         }
+        if (m.Ship is { } on && !ShipGuns.Aboard(on, table.Next[slot].Position))
+        {
+            Counters.Add("ship.gun_not_aboard");
+            note($"man refused: c:{c.Gunner.Slot}.{c.Gunner.Generation} is not on the carrier's deck");
+            Say(true, NotAboard, []);
+            return;
+        }
         if (_mounts.Any(o => o.Hauler == c.Gunner))
         {
             note($"man refused: c:{c.Gunner.Slot}.{c.Gunner.Generation} is carrying a gun");
@@ -426,7 +505,7 @@ public sealed class Mounts
         cold.ModHold = new CharacterHold(CarrierOf(m.Id));
         cold.CarriedTurret = new CarriedTurret(TurretKey(m.Id), Record) { Position = m.At, Yaw = m.Yaw };
         Counters.Add("mount.manned");
-        note($"flak mount {m.Id} manned by c:{c.Gunner.Slot}.{c.Gunner.Generation}");
+        note($"{Name(m.Kind)} {m.Id} manned by c:{c.Gunner.Slot}.{c.Gunner.Generation}");
     }
 
     void Leave(World world, Mount m, string why, Action<string> note)
@@ -452,6 +531,81 @@ public sealed class Mounts
     public const global::Meitou.Data.Gameplay.Ai.TaskType JobType = (global::Meitou.Data.Gameplay.Ai.TaskType)47110;
 
     static bool Listed(CharacterCold cold, int gun) => cold.Jobs.Any(j => j.Type == JobType && CrewRules.GunOf(j.Site) == gun);
+
+    // 0.46.3 (J4): the crews' jobs over a save. _crews: as of the last step, for the save; _back: read from one, until the first step after the load
+    readonly List<CrewSaved> _crews = [], _back = [];
+    bool _loaded;
+    const int CrewTag = 0x31425243;   // "CRB1"
+    const int MostCrews = 512;
+
+    public void WriteCrews(BinaryWriter w)
+    {
+        var all = _loaded ? _back : _crews;   // saved again before the first step: what was read
+        w.Write(CrewTag);
+        w.Write(Math.Min(all.Count, MostCrews));
+        foreach (var c in all.Take(MostCrews)) { w.Write(c.Gun); w.Write(c.Name); w.Write(c.At.X); w.Write(c.At.Y); w.Write(c.At.Z); }
+    }
+
+    public string? ReadCrews(BinaryReader r)
+    {
+        _back.Clear();
+        try
+        {
+            if (r.BaseStream.CanSeek && r.BaseStream.Position >= r.BaseStream.Length) return null;   // saved before 0.46.3
+            if (r.ReadInt32() != CrewTag) return "unknown section";
+            int n = r.ReadInt32();
+            if (n is < 0 or > MostCrews) return $"bad count {n}";
+            for (int i = 0; i < n; i++)
+            {
+                var c = new CrewSaved(r.ReadInt32(), r.ReadString(), new(r.ReadSingle(), r.ReadSingle(), r.ReadSingle()));
+                if (c.Gun > 0 && AirMath.Ok(c.At)) _back.Add(c);
+            }
+            return null;
+        }
+        catch (EndOfStreamException) { return "cut short"; }
+    }
+
+    /// <summary>J4: after a load each gun-crew job without a gun gets its own back; then who has which, for the next save.</summary>
+    public void StepCrews(World world, Action<string> note)
+    {
+        var table = world.Characters;
+        if (_loaded)
+        {
+            _loaded = false;
+            var used = new HashSet<int>();
+            int back = 0, lost = 0;
+            for (int s = 0; s < table.HighWater; s++)
+            {
+                if (!table.Next[s].Alive || table.Cold(s) is not { IsPlayer: true } cold) continue;
+                for (int k = 0; k < cold.Jobs.Count; k++)
+                {
+                    if (cold.Jobs[k].Type != JobType || CrewRules.GunOf(cold.Jobs[k].Site) > 0) continue;
+                    var at = table.Next[s].Position;
+                    int i = CrewRules.Match(_back, used, cold.Name, at), gun = 0;
+                    if (i >= 0) { used.Add(i); gun = _back[i].Gun; }
+                    else if (_back.Count == 0)   // an older save: the gun they sat at
+                        gun = _mounts.Where(m => Flat(m.At, at) <= CrewRules.Reach && !Taken(m.Id)).OrderBy(m => Flat(m.At, at)).Select(m => m.Id).FirstOrDefault();
+                    if (gun <= 0) { lost++; continue; }
+                    cold.Jobs[k] = cold.Jobs[k] with { Site = CrewRules.SiteOf(gun) };
+                    back++;
+                }
+            }
+            _back.Clear();
+            if (back > 0) Counters.Add("crew.job_back", back);
+            if (back + lost > 0) note($"{back} gun-crew job(s) given back after the load" + (lost > 0 ? $", {lost} name no gun" : ""));
+        }
+        _crews.Clear();
+        for (int s = 0; s < table.HighWater && _crews.Count < MostCrews; s++)
+            if (table.Next[s].Alive && table.Cold(s) is { IsPlayer: true, Jobs.Count: > 0 } cold)
+                foreach (var j in cold.Jobs)
+                    if (j.Type == JobType && CrewRules.GunOf(j.Site) is > 0 and var g && Find(g) is { Small: false }) _crews.Add(new(g, cold.Name, table.Next[s].Position));
+
+        bool Taken(int gun)
+        {
+            for (int s = 0; s < table.HighWater; s++) if (table.Next[s].Alive && table.Cold(s) is { } c && Listed(c, gun)) return true;
+            return false;
+        }
+    }
 
     static void Unassign(World world, int gun, CharacterId who)
     {
@@ -511,6 +665,7 @@ public sealed class Mounts
         if (table.Cold(slot) is not { } cold || k < 0 || k >= cold.Jobs.Count || Find(CrewRules.GunOf(cold.Jobs[k].Site)) is not { } m) return;
         if (Flat(table.Next[slot].Position, m.At) <= CrewRules.Reach)
         {
+            if (m.Ship is { } on && !ShipGuns.Aboard(on, table.Next[slot].Position)) { Counters.Add("ship.job_under_her"); return; }   // in the water under the gun
             Man(world, new MountCommand("man", m.Id, Gunner: table.IdOf(slot)) { Tick = world.Tick }, note);
             if (m.Gunner == table.IdOf(slot)) m.ByJob = true;
             Counters.Add("crew.job_seated");
@@ -672,6 +827,7 @@ public sealed class Mounts
     public void Step(World world, float dt, AirSystem air, Action<Vector3, AimAt, int> fire, Action<Vector3, Vector3, AimAt?, int> fireAlong, Action<string> note,
         Action<GunSpec, Vector3, Vector3, AimAt?, int, bool>? fireGun = null, Action<Vector3, AimAt, int>? guided = null)
     {
+        StepCrews(world, note);
         // 0.17.18: a vehicle's gun goes with its vehicle, gone or destroyed
         int dropped = _mounts.RemoveAll(m => m.Vehicle > 0 && !Ride(world, m, air, dt));
         if (dropped > 0) { Counters.Add("vmount.vehicle_gone"); note($"{dropped} gun(s) left the world with their vehicle"); }
@@ -768,6 +924,7 @@ public sealed class Mounts
             }
             // 0.7.1: the twin barrels fire in turn
             var muzzle = m.At + new Vector3(0, Muzzle, 0) + new Vector3(MathF.Cos(m.AimYaw), 0, -MathF.Sin(m.AimYaw)) * (m.Fired % 2 == 0 ? 3f : -3f);
+            if (m.Ship is not null) muzzle = ShipGuns.FlakMuzzle(m.At, m.AimYaw, m.Pitch, m.Fired);   // 0.46.2: her four in turn, from their muzzles
             if (Hand(world, m)) Held(world, m, cold, slot, muzzle, air, fireAlong, fire);
             else Auto(world, m, cold, slot, muzzle, air, fire);
         }
@@ -782,7 +939,8 @@ public sealed class Mounts
     {
         (m.AimYaw, m.Pitch) = (m.HoldYaw, m.HoldPitch);
         m.Aim = MountAim.Dir(m.AimYaw, m.Pitch);
-        m.Target = Pick(world, cold.Faction, muzzle, air, out var at, out _, m.Aim, FlakGround, m.Site is null ? 0f : Meitou.FlakGround.OwnWall);
+        if (m.Ship is not null) muzzle = ShipGuns.FlakMuzzle(m.At, m.AimYaw, m.Pitch, m.Fired);
+        m.Target = Pick(world, cold.Faction, muzzle, air, out var at, out _, m.Aim, FlakGround, m.Site is null ? 0f : Meitou.FlakGround.OwnWall, m.Ship);
         m.Lead = m.Target is { } t ? LeadOf(world, air, t, muzzle) : null;
         m.Chance = m.Target is null ? 0 : AirMath.BurstChance(ShellSpec.Flak.BlastRadius, ShellSpec.Flak.Spread * Vector3.Distance(at, muzzle));
         if (!m.FireAsk) return;
@@ -792,6 +950,8 @@ public sealed class Mounts
             Counters.Add("mount.fire_reloading");
             return;
         }
+        if (m.Ship is { } on && ShipGuns.Stops(on, muzzle, muzzle + m.Aim * (m.Target is null ? Range : Vector3.Distance(at, muzzle)))) { SayStopped(world, m); return; }
+        if (m.Ship is not null) Counters.Add("ship.flak_barrel." + ShipGuns.Barrel(m.Fired));
         m.Reload = Reload;
         m.Fired++;
         // 0.7.1: close to the lead on a target: the gun's own led shot (aim assist, G2)
@@ -809,7 +969,7 @@ public sealed class Mounts
     {
         if (m.FireAsk && world.Tick > m.HoldUntil) Log.Refused(HandRules.DroppedNoHold, $"a fire ask on mount {m.Id} came with no aim held (Aim must be called every tick; the gun fired on its own instead)");
         m.FireAsk = false;
-        m.Target = Pick(world, cold.Faction, muzzle, air, out var aim, out _, ground: FlakGround, ownWall: m.Site is null ? 0f : Meitou.FlakGround.OwnWall);
+        m.Target = Pick(world, cold.Faction, muzzle, air, out var aim, out _, ground: FlakGround, ownWall: m.Site is null ? 0f : Meitou.FlakGround.OwnWall, ship: m.Ship);
         if (m.Target is not { } target)
         {
             (m.Chance, m.Lead) = (0, null);
@@ -821,12 +981,15 @@ public sealed class Mounts
         m.Aim = range > 0 ? to / range : m.Aim;
         if (MountAim.Angles(m.Aim) is { } ang) (m.AimYaw, m.Pitch) = (ang.Yaw, Math.Clamp(ang.Pitch, FlakGround ? Meitou.FlakGround.PitchMin : MountAim.PitchMin, MountAim.PitchMax));
         m.Chance = AirMath.BurstChance(ShellSpec.Flak.BlastRadius, ShellSpec.Flak.Spread * range);
+        if (m.Ship is not null) muzzle = ShipGuns.FlakMuzzle(m.At, m.AimYaw, m.Pitch, m.Fired);   // the barrels as they stand now, not a tick ago
         if (m.Reload > 0) return;
         if (m.Chance < MinChance)
         {
             Counters.Add("mount.held_fire");
             return;
         }
+        if (m.Ship is { } on && ShipGuns.Stops(on, muzzle, m.Lead ?? aim)) { Counters.Add("ship.gun_stopped"); return; }   // it flies behind the tower
+        if (m.Ship is not null) Counters.Add("ship.flak_barrel." + ShipGuns.Barrel(m.Fired));
         m.Reload = Reload;
         m.Fired++;
         fire(muzzle, target, slot);
@@ -837,7 +1000,7 @@ public sealed class Mounts
     static bool Guided(World world, Mount m, CharacterCold cold, int slot, AirSystem air, float dt, Action<Vector3, AimAt, int> guided)
     {
         var muzzle = MuzzleOf(m.Kind, m.At, m.AimYaw, m.Pitch);
-        if (Pick(world, cold.Faction, muzzle, air, out var at, out _) is not { } target) return false;
+        if (Pick(world, cold.Faction, muzzle, air, out var at, out _, ship: m.Ship) is not { } target) return false;
         m.Target = target;
         m.Lead = at;
         m.Chance = 1;
@@ -858,7 +1021,7 @@ public sealed class Mounts
     /// An artillery piece (E5-E6): held by a player, it lays toward the held angles and fires along the barrel when asked; on its own, it
     /// takes the nearest enemy on the ground in range that it has a solution for, lays toward it and fires once laid and loaded.
     /// </summary>
-    static void Ground(World world, Mount m, GunSpec g, CharacterCold cold, int slot, AirSystem air, float dt, Action<GunSpec, Vector3, Vector3, AimAt?, int, bool>? fireGun)
+    void Ground(World world, Mount m, GunSpec g, CharacterCold cold, int slot, AirSystem air, float dt, Action<GunSpec, Vector3, Vector3, AimAt?, int, bool>? fireGun)
     {
         float wantYaw, wantPitch;
         AimAt? target = null;
@@ -911,6 +1074,13 @@ public sealed class Mounts
                 }
                 return;
             }
+            if (m.Ship is { } on && ShipGuns.StopsFall(on, MuzzleOf(m.Kind, m.At, ss.Yaw, ss.Pitch), MountAim.Dir(ss.Yaw, ss.Pitch) * g.Shell.Speed))
+            {
+                (m.Chance, m.Lead) = (0, null);
+                Counters.Add("ship.gun_stopped");
+                if (m.SpotWhySaid != spot) { m.SpotWhySaid = spot; Log.Line($"{Name(m.Kind)} {m.Id}: no shot at {AirSystem.V(spot)}: the carrier is in the way"); Say(true, ShipInWay, []); }
+                return;
+            }
             (wantYaw, wantPitch) = (ss.Yaw, ss.Pitch);
             m.Lead = spot;
             m.Chance = 1;
@@ -919,7 +1089,7 @@ public sealed class Mounts
         {
             m.FireAsk = false;
             var muzzle0 = MuzzleOf(m.Kind, m.At, m.AimYaw, m.Pitch);
-            (target, var sol) = PickGround(world, g, cold.Faction, muzzle0, air);
+            (target, var sol) = PickGround(world, g, cold.Faction, muzzle0, air, m.Ship);
             m.Target = target;
             if (sol is not { } so)
             {
@@ -950,6 +1120,11 @@ public sealed class Mounts
         // fires along its solution exactly (the last bit of turn is too small to see)
         if (laid && (!held || sighted)) (m.AimYaw, m.Pitch, m.Aim) = (wantYaw, wantPitch, MountAim.Dir(wantYaw, wantPitch));
         var muzzle = MuzzleOf(m.Kind, m.At, m.AimYaw, m.Pitch);
+        if (m.Ship is { } own && ShipGuns.StopsFall(own, muzzle, m.Aim * g.Shell.Speed))
+        {
+            if (held) SayStopped(world, m); else Counters.Add("ship.gun_stopped");
+            return;
+        }
         if (held) Log.Line($"{Name(m.Kind)} {m.Id} fired by hand: " + (sight is { } sp
             ? $"aimed at {AirSystem.V(sp)} ({Vector3.Distance(sp, muzzle) / 10:0} m), laid yaw {m.AimYaw * 180 / MathF.PI:0.0} pitch {m.Pitch * 180 / MathF.PI:0.0}"
             : $"along the sight (no ground point in range), pitch {m.Pitch * 180 / MathF.PI:0.0}"));
@@ -974,10 +1149,11 @@ public sealed class Mounts
     }
 
     /// <summary>E5: the nearest enemy (AggroSystem.IsEnemy to the gunner's faction) on the ground that the gun has a solution for.</summary>
-    static (AimAt? Target, (Vector3 Launch, float Time, float Yaw, float Pitch)? Solution) PickGround(World world, GunSpec g, int faction, Vector3 from, AirSystem air)
+    static (AimAt? Target, (Vector3 Launch, float Time, float Yaw, float Pitch)? Solution) PickGround(World world, GunSpec g, int faction, Vector3 from, AirSystem air, Deck? ship = null)
     {
         var table = world.Characters;
         var walk = world.Walkability;
+        bool Stopped(Vector3 launch) { if (ship is null || !ShipGuns.StopsFall(ship, from, launch)) return false; Counters.Add("gun.pick.ship_in_way"); return true; }
         float bestD = float.MaxValue;
         (AimAt?, (Vector3, float, float, float)?) best = (null, null);
         for (int s = 0; s < table.HighWater; s++)
@@ -993,6 +1169,7 @@ public sealed class Mounts
             if (!air.Target(world, id, out var at, out var vel)) { Counters.Add("gun.pick.no_track"); continue; }
             if (GunAim.Solve(g, at - from, vel) is null) { Counters.Add("gun.pick.no_solution"); continue; }
             if (GunAim.Solve(g, at - from, vel, walk.GroundHeight, from) is not { } sol) { Counters.Add("gun.pick.blocked"); continue; }
+            if (Stopped(sol.Launch)) continue;
             (best, bestD) = ((id, sol), d);
         }
         foreach (var v in air.Vehicles(world))
@@ -1005,6 +1182,7 @@ public sealed class Mounts
             var id = AimAt.OfVehicle(v.Id);
             if (!air.Target(world, id, out var at, out var vel)) continue;
             if (GunAim.Solve(g, at - from, vel, walk.GroundHeight, from) is not { } sol) { Counters.Add("gun.pick.vehicle_blocked"); continue; }
+            if (Stopped(sol.Launch)) continue;
             (best, bestD) = ((id, sol), d);
             Counters.Add("gun.pick.vehicle");
         }
@@ -1016,7 +1194,7 @@ public sealed class Mounts
             if (d >= bestD || d > g.MaxRange * 1.05f) continue;
             var id = AimAt.OfBehemoth(bid);
             if (!air.Target(world, id, out var at, out var vel)) continue;
-            if (GunAim.Solve(g, at - from, vel, walk.GroundHeight, from) is not { } sol) continue;
+            if (GunAim.Solve(g, at - from, vel, walk.GroundHeight, from) is not { } sol || Stopped(sol.Launch)) continue;
             (best, bestD) = ((id, sol), d);
             Counters.Add("gun.pick.behemoth");
         }
@@ -1043,7 +1221,7 @@ public sealed class Mounts
             if (!AirMath.Ok(p)) continue;
             float dx = p.X - m.At.X, dz = p.Z - m.At.Z;
             float d2 = dx * dx + dz * dz;
-            if (d2 >= bestD2) continue;
+            if (d2 >= bestD2 || m.Ship is { } on && !ShipGuns.Aboard(on, p)) continue;
             var cid = table.IdOf(s);
             if (cid.IsNone || _mounts.Any(o => o.Gunner == cid || o.Hauler == cid || o.Fetcher == cid)) continue;
             if (!HasThreatForFaction(world, m, cold.Faction, air)) continue;
@@ -1086,7 +1264,7 @@ public sealed class Mounts
         return false;
     }
 
-    static bool EnemyInMelee(World world, Vector3 at, int faction, AirSystem air, float radius)
+    public static bool EnemyInMelee(World world, Vector3 at, int faction, AirSystem air, float radius)
     {
         float r2 = radius * radius;
         var table = world.Characters;
@@ -1105,7 +1283,7 @@ public sealed class Mounts
     const string VehicleFrameworkId = "VehicleFramework";
 
     /// <summary>The faction of a vehicle's crew (its driver, else its first rider); null when nobody living sits in it.</summary>
-    static int? CrewFaction(World world, VehicleTarget v)
+    public static int? CrewFaction(World world, VehicleTarget v)
     {
         var table = world.Characters;
         return !v.Crew.IsNone && table.TryResolveNext(v.Crew, out int s) && table.Cold(s) is { Medical: { Dead: false } } c ? c.Faction : null;
@@ -1123,18 +1301,19 @@ public sealed class Mounts
     }
 
     /// <summary>The nearest flyer within Range not of <paramref name="faction"/>: a character over FlyHeight above its ground, or another mod's carrier floor.</summary>
-    static AimAt? Pick(World world, int faction, Vector3 from, AirSystem air, out Vector3 at, out Vector3 vel, Vector3? along = null, bool ground = false, float ownWall = 0f)
+    static AimAt? Pick(World world, int faction, Vector3 from, AirSystem air, out Vector3 at, out Vector3 vel, Vector3? along = null, bool ground = false, float ownWall = 0f, Deck? ship = null)
     {
         (at, vel) = (default, default);
         AimAt? best = null;
         float bestD = Range;
         // with an aim line (a player's hold): the score is the angle off the line (within AimCone), not the distance
-        float Score(Vector3 p) => along is { } a ? (AirMath.Angle(a, p - from) is var ang && ang <= AimCone ? ang * Range / AimCone : float.MaxValue) : Vector3.Distance(p, from);
+        float Score(Vector3 p) => ship is not null && Vector3.Distance(p, from) < Range * 2.2f && ShipGuns.Stops(ship, from, p) ? float.MaxValue : along is { } a ? (AirMath.Angle(a, p - from) is var ang && ang <= AimCone ? ang * Range / AimCone : float.MaxValue) : Vector3.Distance(p, from);
         var table = world.Characters;
         var walk = world.Walkability;
         for (int s = 0; s < table.HighWater; s++)
         {
             if (!table.Next[s].Alive || table.Cold(s) is not { Medical: { Dead: false, Incapacitated: false } } c || c.Faction == faction || !Fair(c)) continue;
+            if (air.InPlane(table.IdOf(s))) continue;   // 2026-12-25: the craft is the target, not the pilot in it
             var p = table.Next[s].Position;
             if (Vector3.Distance(p, from) >= Range) continue;
             float d = Score(p + new Vector3(0, AirSystem.Chest, 0));
@@ -1156,6 +1335,13 @@ public sealed class Mounts
             float d = Score(dat);
             if (d < bestD) (best, bestD) = (AimAt.OfDrone(did), d);
         }
+        foreach (var (pid, pat, pfac) in air.PlanesFlying())
+        {
+            // 2026-12-25: an aircraft of another faction, as a drone
+            if (pfac == faction || Vector3.Distance(pat, from) >= Range) continue;
+            float d = Score(pat);
+            if (d < bestD) { (best, bestD) = (AimAt.OfPlane(pid), d); Counters.Add("flak.pick.plane"); }
+        }
         // 0.17.41: flying hostile Behemoths (flak AA & guided SAMs engage them in the sky!)
         foreach (var (bid, baim, bfac, bair, bassault) in air.BehemothTargets())
         {
@@ -1174,6 +1360,7 @@ public sealed class Mounts
             if (dist >= bmRange) continue;
             bool threatHere = bvel.Y < -50f && Vector3.Distance(btarget, from) < 3500f;
             if (along is null && bfac == faction && !threatHere) continue;
+            if (along is null && ship is not null && ShipGuns.Stops(ship, from, bat)) continue;
             float d = along is not null ? Score(bat) : dist * 0.4f;   // high priority over normal flyers
             if (d < bestD) (best, bestD) = (AimAt.OfBallistic(bid), d);
         }
@@ -1186,7 +1373,7 @@ public sealed class Mounts
             if (d < bestD) (best, bestD) = (AimAt.Of(f.Carrier), d);
         }
         // 0.28.3: nothing in the air: enemies on the ground
-        if (best is null && ground) best = PickGroundFlak(world, faction, from, air, along is null ? null : Score, ownWall);
+        if (best is null && ground) best = PickGroundFlak(world, faction, from, air, along is null ? null : Score, ownWall, ship);
         if (best is null)
         {
             // nothing flying but birds (PZA's Wildlife): the nearest one, last choice, so a quiet flak mount shoots birds
@@ -1205,14 +1392,14 @@ public sealed class Mounts
     /// 0.28.3: a flak gun's target on the ground: the nearest enemy character, crewed enemy vehicle or Behemoth it has a clear line to, with no friend
     /// or bystander inside the burst. With <paramref name="score"/> (a player's aim) the best by it, and the player answers for who stands near.
     /// </summary>
-    static AimAt? PickGroundFlak(World world, int faction, Vector3 from, AirSystem air, Func<Vector3, float>? score, float ownWall)
+    static AimAt? PickGroundFlak(World world, int faction, Vector3 from, AirSystem air, Func<Vector3, float>? score, float ownWall, Deck? ship)
     {
         var table = world.Characters;
         var walk = world.Walkability;
         var found = new List<(float D, AimAt Id, Vector3 At)>();
         void Offer(AimAt id, Vector3 at)
         {
-            if (!Meitou.FlakGround.Reaches(from, at, Range)) return;
+            if (!Meitou.FlakGround.Reaches(from, at, Range) || ship is not null && ShipGuns.Stops(ship, from, at)) return;
             float d = score?.Invoke(at) ?? Vector3.Distance(at, from);
             if (d < Range) found.Add((d, id, at));
         }
@@ -1233,7 +1420,7 @@ public sealed class Mounts
         {
             if (score is null && Bystander(world, faction, at, air)) { Counters.Add("flak.ground.friend_near"); continue; }
             if (tries++ >= Meitou.FlakGround.Tries) break;
-            if (!Meitou.FlakGround.Clear(from, at, walk.GroundHeight)) { Counters.Add("flak.ground.blocked_hill"); continue; }
+            if (!Meitou.FlakGround.Clear(from, at, (x, z, y) => Gangway.ForShots(ship, x, z, walk.GroundHeight(x, z, y), walk.TerrainHeight))) { Counters.Add("flak.ground.blocked_hill"); continue; }
             var start = Meitou.FlakGround.Past(from, at, ownWall);
             if (Walls.Hit(world, start, (at - start) * 0.97f) >= 0f) { Counters.Add("flak.ground.blocked_wall"); continue; }
             Counters.Add("flak.ground.target");
@@ -1349,12 +1536,13 @@ public sealed class Mounts
     {
         _mounts.Clear();
         _next = 0;
+        _loaded = true;
         try
         {
             int version = r.ReadInt32();
             if (version is not (1 or 2 or 3 or 4)) return "unknown version";
             int next = r.ReadInt32(), n = r.ReadInt32();
-            if (n < 0 || n > MaxMounts) return $"bad count {n}";
+            if (n < 0 || n > MaxMounts + ShipGuns.Elder.Length) return $"bad count {n}";
             for (int i = 0; i < n; i++)
             {
                 var m = new Mount { Id = r.ReadInt32(), At = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle()), Yaw = r.ReadSingle() };
@@ -1370,15 +1558,19 @@ public sealed class Mounts
                 if (m.Kind == GunKind.Rocket && m.Ammo == 0) m.Reload = Magazine.Restock;   // saved while restocking: it starts again
                 (m.AimYaw, m.Pitch) = (m.Yaw, m.Kind == GunKind.Flak ? 0.6f : 0.1f);
                 if (m.Id <= 0 || !AirMath.Ok(m.At) || !float.IsFinite(m.Yaw) || _mounts.Any(o => o.Id == m.Id)) continue;
+                if (!ShipGuns.Is(m.Id) && _mounts.Count(o => !ShipGuns.Is(o.Id)) >= MaxMounts) continue;
                 _mounts.Add(m);
             }
-            _next = Math.Max(next, _mounts.Count == 0 ? 0 : _mounts.Max(m => m.Id));
+            _next = Math.Max(ShipGuns.Is(next) ? 0 : next, LastOwn());
             return null;
         }
         catch (EndOfStreamException)
         {
-            _next = _mounts.Count == 0 ? 0 : _mounts.Max(m => m.Id);
+            _next = LastOwn();
             return "cut short";
         }
     }
+
+    /// <summary>The highest id of a gun that is not the carrier's: hers are fixed and take no part in the counting.</summary>
+    int LastOwn() => _mounts.Where(m => !ShipGuns.Is(m.Id)).Select(m => m.Id).DefaultIfEmpty(0).Max();
 }

@@ -22,7 +22,11 @@ public sealed record SiloCommand(string Ask, int Silo = 0, Vector3 At = default,
 }
 
 /// <summary>A silo as the frame and MissileApi see it: its hatch's opening (0 shut, 1 open) and whether the missile is still in it.</summary>
-public readonly record struct SiloView(int Id, Vector3 At, float Yaw, int Faction, float Reload, float Hatch, bool Loaded);
+public readonly record struct SiloView(int Id, Vector3 At, float Yaw, int Faction, float Reload, float Hatch, bool Loaded)
+{
+    /// <summary>0.46.0: the carrier's own hatch (Core\ShipGuns.cs): smaller, and so is its missile.</summary>
+    public bool OnShip => ShipGuns.IsSilo(Id);
+}
 
 /// <summary>A ballistic missile as MissileApi sees it: state 1 preparing, 2 in flight, 3 impacted, 4 failed.</summary>
 public readonly record struct BallisticView(int Id, int Silo, int State, Vector3 Position, Vector3 Velocity, Vector3 Target, float SecondsToImpact, long Dot);
@@ -70,7 +74,7 @@ public sealed class Silos
         {
             case "place":
             {
-                if (_silos.Count >= MaxSilos) { note("silo refused: too many silos"); return; }
+                if (Placed >= MaxSilos) { note("silo refused: too many silos"); return; }
                 var at = c.At;
                 if (!AirMath.Ok(new Vector3(at.X, 0, at.Z))) { note("silo refused: not a place"); return; }
                 at.Y = world.Walkability.GroundHeight(at.X, at.Z, float.IsFinite(at.Y) ? at.Y + 200f : 100000f);
@@ -83,6 +87,7 @@ public sealed class Silos
             }
             case "remove":
             {
+                if (ShipGuns.IsSilo(c.Silo)) { Counters.Add("silo.remove_ship"); note("silo not taken down: it belongs to the carrier"); return; }
                 int n = _silos.RemoveAll(s => s.Id == c.Silo);
                 foreach (var m in _missiles) if (m.Silo == c.Silo && m.State == 1) (m.State, m.Done) = (4, 0f);
                 note(n > 0 ? $"silo {c.Silo} taken down" : $"no silo {c.Silo}");
@@ -97,7 +102,7 @@ public sealed class Silos
                 if (!float.IsFinite(target.Y)) target.Y = silo.At.Y;
                 if (Ballistic.Refusal(silo.At, target, silo.Reload, InFlight) is { } why) { Failed(c.Missile, c.Silo, target, why, note); return; }
                 silo.Reload = Ballistic.ReloadSeconds;
-                _missiles.Add(new Missile { Id = c.Missile, Silo = silo.Id, Faction = silo.Faction, From = silo.At - new Vector3(0, 40f, 0), Target = target, Gas = c.Gas, Mirv = c.Mirv });
+                _missiles.Add(new Missile { Id = c.Missile, Silo = silo.Id, Faction = silo.Faction, From = silo.At - new Vector3(0, ShipGuns.IsSilo(silo.Id) ? ShipDepth : 40f, 0), Target = target, Gas = c.Gas, Mirv = c.Mirv });
                 Counters.Add(c.Mirv ? "silo.launch_mirv" : "silo.launch");
                 note($"silo {silo.Id}: {(c.Mirv ? "MIRV " : "")}missile {c.Missile} launching at {AirSystem.V(target)}, {Ballistic.Range(silo.At, target) / 10:0} m off, "
                      + $"{Ballistic.FlightSeconds(Ballistic.Range(silo.At, target)):0} s of flight");
@@ -123,6 +128,34 @@ public sealed class Silos
         Counters.Add(mirv ? "behemoth.strike_mirv" : "behemoth.strike");
         note($"{label}: {(mirv ? "MIRV " : "")}ballistic missile {mid} launched at {AirSystem.V(target)} ({range / 10:0} m off, {flight:0} s flight)");
         return true;
+    }
+
+    /// <summary>0.46.0: how far under her deck the carrier's missile stands when its engine lights, u (its nose is out of the hatch by then).</summary>
+    public const float ShipDepth = 20f;
+
+    /// <summary>The placed silos: the carrier's own does not count to MaxSilos.</summary>
+    int Placed => _silos.Count(s => !ShipGuns.IsSilo(s.Id));
+
+    /// <summary>0.46.0: each step: the carrier's hatch is on her deck, the player's, and nowhere without her (a missile still waiting in it goes with her). A save keeps its reload.</summary>
+    public void Fit(Deck? ship, int faction, Action<string> note)
+    {
+        var s = _silos.Find(x => ShipGuns.IsSilo(x.Id));
+        if (ship is null)
+        {
+            if (s is null) return;
+            _silos.Remove(s);
+            foreach (var m in _missiles) if (ShipGuns.IsSilo(m.Silo) && m.State == 1) (m.State, m.Done) = (4, 0f);
+            Counters.Add("ship.silo_gone");
+            note("the carrier's missile hatch went with her");
+            return;
+        }
+        if (s is null)
+        {
+            _silos.Add(s = new Silo { Id = ShipGuns.SiloId });
+            Counters.Add("ship.silo");
+            note($"ship {ship.Id}: a missile hatch on her deck");
+        }
+        (s.At, s.Yaw, s.Faction) = (ship.Place(ShipGuns.Hatch), (float)ship.Yaw, faction);
     }
 
     int InFlight => _missiles.Count(m => !m.Child && m.State is 1 or 2);
@@ -179,7 +212,7 @@ public sealed class Silos
                 m.State = 2;
                 m.Dot = nextDot();   // a shot number taken at lift-off, newer than any shot seen before it: the shell camera takes it
                 m.Flight = Ballistic.FlightSeconds(Ballistic.Range(m.From, m.Target));
-                fx(m.From + new Vector3(0, 40f, 0), 17);
+                fx(m.From + new Vector3(0, ShipGuns.IsSilo(m.Silo) ? ShipDepth : 40f, 0), 17);
                 Counters.Add("silo.lift_off");
                 note($"missile {m.Id}: lift-off");
             }
@@ -298,7 +331,7 @@ public sealed class Silos
             float t = FlightTime(m);
             yield return new Dot((int)m.Dot, PosOf(m, t), VelOf(m, t), 2)
             {
-                Player = true, Eta = MathF.Max(0f, m.Flight - t), Round = m.Round,
+                Player = true, Eta = MathF.Max(0f, m.Flight - t), Round = m.Round, Small = ShipGuns.IsSilo(m.Silo),
             };
         }
     }
@@ -348,13 +381,13 @@ public sealed class Silos
             if (r.BaseStream.CanSeek && r.BaseStream.Position >= r.BaseStream.Length) return null;
             if (r.ReadInt32() != 1) return "unknown version";
             int next = r.ReadInt32(), n = r.ReadInt32();
-            if (n < 0 || n > MaxSilos) return $"bad count {n}";
+            if (n < 0 || n > MaxSilos + 1) return $"bad count {n}";
             for (int i = 0; i < n; i++)
             {
                 var s = new Silo { Id = r.ReadInt32(), At = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle()), Yaw = r.ReadSingle(), Faction = r.ReadInt32(), Reload = r.ReadSingle() };
-                if (AirMath.Ok(s.At) && s.Id > 0) { s.Reload = float.IsFinite(s.Reload) ? Math.Clamp(s.Reload, 0f, Ballistic.ReloadSeconds) : 0f; _silos.Add(s); }
+                if (AirMath.Ok(s.At) && s.Id > 0 && !_silos.Any(o => o.Id == s.Id) && (ShipGuns.IsSilo(s.Id) || Placed < MaxSilos)) { s.Reload = float.IsFinite(s.Reload) ? Math.Clamp(s.Reload, 0f, Ballistic.ReloadSeconds) : 0f; _silos.Add(s); }
             }
-            _next = Math.Max(next, _silos.Count == 0 ? 0 : _silos.Max(s => s.Id));
+            _next = Math.Max(next, _silos.Where(s => !ShipGuns.IsSilo(s.Id)).Select(s => s.Id).DefaultIfEmpty(0).Max());
             return null;
         }
         catch (EndOfStreamException) { return null; }

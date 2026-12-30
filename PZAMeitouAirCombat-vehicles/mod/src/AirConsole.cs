@@ -24,7 +24,94 @@ namespace PZA.AirCombat.Meitou;
 
 public static class AirConsole
 {
-    public const string Usage = "air fly|missile|flak|catapult|blastnear|mount|gun|spot|strap|man|leave|ied|mine|minefield|vest|silo|launch|behemoth|detonate|disarm|hp|cam|status|counters ...";
+    /// <summary>2026-12-25: "air plane ...", the aircraft's flight test (Settings > Mods "Aircraft (test)").</summary>
+    public static string Plane(string ask, IReadOnlyList<string> words, CharacterId pilot, long tick, AirView? view, Action<SimCommand> send, CharacterId second = default)
+    {
+        var planes = view?.Planes ?? [];
+        switch (ask)
+        {
+            case "spawn":
+                if (!AirSettings.Now.Planes) return "aircraft are off: Settings > Mods > \"Aircraft (test)\"";
+                bool air = words.Any(w => w.Equals("air", StringComparison.OrdinalIgnoreCase));
+                bool deck = words.Any(w => w.Equals("deck", StringComparison.OrdinalIgnoreCase));
+                words = [.. words.Where(w => !w.Equals("deck", StringComparison.OrdinalIgnoreCase))];
+                bool target = words.Any(w => w.Equals("target", StringComparison.OrdinalIgnoreCase));
+                string name = string.Join("", words.Where(w => !w.Equals("air", StringComparison.OrdinalIgnoreCase) && !w.Equals("target", StringComparison.OrdinalIgnoreCase)));
+                bool blood = name.Equals("blood" + Loadouts.Spider, StringComparison.OrdinalIgnoreCase) || name.Equals("sf4", StringComparison.OrdinalIgnoreCase);
+                bool spider = !blood && name.Contains(Loadouts.Spider, StringComparison.OrdinalIgnoreCase);   // the Blood Spider's guns, rockets and bomb on a craft that is there
+                if (spider) name = name.Replace("blood" + Loadouts.Spider, "", StringComparison.OrdinalIgnoreCase).Replace(Loadouts.Spider, "", StringComparison.OrdinalIgnoreCase);
+                int kind = name.Length == 0 ? spider ? Airframe.Find("sf51") : 0 : Airframe.Find(name);
+                if (kind < 0) return $"no craft \"{name}\": " + string.Join(", ", Airframe.All.Select(f => f.Word));
+                if (spider && (kind = Loadouts.WithSpider(kind)) < 0) return "the Blood Spider's rockets and bomb fit only: " + string.Join(", ", Loadouts.Carriers);
+                if (target)
+                {
+                    send(new PlaneCommand("spawn", 0, pilot) { Tick = tick + 1, Kind = kind, Target = true });
+                    return $"queued: a {Airframe.Of(kind).Spec.Name} with nobody in it, circling ahead, to shoot at";
+                }
+                if (planes.Any(p => p.Pilot == pilot && !pilot.IsNone)) return "that character flies already: air plane remove first";
+                FlightView.Open();
+                send(new PlaneCommand("spawn", 0, pilot) { Tick = tick + 1, Kind = kind, InAir = air, OnDeck = deck, Second = second });
+                return $"queued: {Airframe.Of(kind).Spec.Name}{(air ? $", {Planes.AirStart:0} m up" : "")}, under the first selected character (none: the leader). The mouse aims, the left button fires, hold C to look around, W / S throttle, Esc hands the view back"
+                    + (Airframe.Of(kind).Second is null ? "" : second.IsNone ? ". It has a second seat: select two characters first, or on the ground select one and \"air plane board\"" : ". The second selected character takes the second seat")
+                    + (Airframe.Of(kind).Heli is not null ? ". A helicopter: E up, Q down, W A S D fly, the mouse turns it and aims the chin gun" : !Airframe.Of(kind).Hovers ? "" : ". It hovers: E up, Q down, W A S D slide, the mouse turns it; Shift + B swings the pods to wing flight and back")
+                    + (Airframe.Of(kind).Rear is null ? "" : ". The tail gun fires by itself at flyers of other factions behind you")
+                    + (Airframe.Of(kind).Rockets is { } rk ? $". It carries {rk.Rails.Length} rockets" + (Airframe.Of(kind).Bombs is null ? ": the right button lets a pair go (held: more)" : " and a 500 lb bomb: the right button lets them go, O picks which") : Airframe.Of(kind).Bombs is null ? "" : ". The right button drops a bomb (held: all of them), R is the bomb sight in the air")
+                    + (Airframe.Of(kind).Spec.Top > 150 ? ". Fast: over about 540 km/h the land ahead may load late" : "");
+            case "ship":
+                if (!AirSettings.Now.Planes && !words.Any(w => w is "off")) return "aircraft are off: Settings > Mods > \"Aircraft (test)\"";
+                if (words.Any(w => w is "aboard" or "ashore"))
+                {
+                    if (view?.Ships.Length is not > 0) return "no carrier here: air plane ship";
+                    string boat = words.First(w => w is "aboard" or "ashore");
+                    send(new PlaneCommand(boat, 0, pilot) { Tick = tick + 1 });
+                    return $"queued: the first selected character goes {boat}";
+                }
+                if (words.Any(w => w is "status")) return view?.Ships is [var s, ..] ? $"ship {s.Id} at {AirSystem.V(s.At)}, heading {s.Yaw * 180 / MathF.PI:0} deg, floor on the walking map: {s.Floor}" + Environment.NewLine + Counters.All("ship.") : "no carrier here";
+                send(new PlaneCommand("ship", 0, pilot) { Tick = tick + 1, Force = words.Any(w => w is "off") });
+                return words.Any(w => w is "off") ? "queued: the carrier goes, everybody on her is put ashore" : "queued: the Leviathan carrier, moored at the nearest place in her list. \"air plane ship aboard | ashore | status | off\"";
+            // an air strike: the first selected character calls it, from a vehicle ("now": from anywhere and at once, for tests)
+            case "strike":
+            {
+                if (!AirSettings.Now.Planes) return "aircraft are off: Settings > Mods > \"Aircraft (test)\"";
+                if (words.Any(w => w is "back" or "recall")) { send(new PlaneCommand("recall") { Tick = tick + 1 }); return "queued: every strike goes home"; }
+                int what = words.Any(w => w is "bombs" or "bomb") ? 2 : words.Any(w => w is "rockets" or "rocket") ? 1 : 0;
+                var place = words.Select(w => float.TryParse(w, NumberStyles.Float, Inv, out float n) && float.IsFinite(n) ? n : float.NaN).Where(float.IsFinite).ToArray();
+                if (place.Length < 2) return "air plane strike [guns | rockets | bombs] <x> <z> [now] | back";
+                send(new PlaneCommand("strike", 0, pilot) { Tick = tick + 1, Kind = what, Aim = new Vector3(place[0], 0, place[1]), Force = words.Any(w => w is "now") });
+                return $"queued: {(StrikeKind)what} at {place[0]:0} {place[1]:0}, called by the first selected character";
+            }
+            // a deck to try the wheels on; there is no ship to see yet
+            case "deck":
+                if (!AirSettings.Now.Planes) return "aircraft are off: Settings > Mods > \"Aircraft (test)\"";
+                if (words.Any(w => w.Equals("off", StringComparison.OrdinalIgnoreCase))) { send(new PlaneCommand("deck") { Tick = tick + 1, Force = true }); return "queued: the deck goes"; }
+                float way = words.Select(w => float.TryParse(w, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float n) ? n : 0f).FirstOrDefault();
+                send(new PlaneCommand("deck", 0, pilot) { Tick = tick + 1, Speed = way });
+                return $"queued: a ship's deck over the selected character (nothing to see: only its floor is there), {way:0.#} m/s. \"air plane spawn sf51 deck\" puts a craft on its catapult, \"air plane deck off\" takes it away";
+            case "board":
+                if (pilot.IsNone) return "select the character who gets in";
+                // the craft with a second seat still free
+                if (planes.FirstOrDefault(p => !p.Pilot.IsNone && p.Second.IsNone && Airframe.Of(p.Kind).Second is not null) is not { Id: > 0 } free) return "no craft here has a free second seat (the Leviathan and the Duster have two)";
+                send(new PlaneCommand("board", free.Id, pilot) { Tick = tick + 1 });
+                return $"queued: the first selected character gets into plane {free.Id}'s second seat (it must stand still, within {Planes.BoardReach / 10:0} m)";
+            case "view": return FlightView.Open();
+            case "leave" when planes.Length > 0:
+                send(new PlaneCommand("leave", planes[0].Id) { Tick = tick + 1 });
+                return "queued (it must stand on the ground)";
+            case "resupply" when planes.Length > 0:
+                int fill = Planes.Mine(planes, pilot);
+                send(new PlaneCommand("resupply", fill) { Tick = tick + 1 });
+                return $"queued: plane {fill}'s guns, bombs, rockets and hull are filled up";
+            case "remove" when planes.Length > 0:
+                send(new PlaneCommand("remove", planes[0].Id) { Tick = tick + 1 });
+                return "queued: the craft goes, the pilot is put on the ground below";
+            default:
+                return (planes.Length == 0 ? "no aircraft" : string.Join(Environment.NewLine, planes.Select(p =>
+                    $"plane {p.Id} ({Airframe.Of(p.Kind).Spec.Name}): {(p.Flying ? "flying" : "on the ground")} at {AirSystem.V(p.At)}, {p.Speed * 3.6f:0} km/h, {p.Above:0} m up, {p.Load:0.0} g, hull {p.Health:0}{(p.Second.IsNone ? "" : ", two aboard")}{(Airframe.Of(p.Kind).Bombs is null ? "" : $", bombs {p.Bombs}")}{(Airframe.Of(p.Kind).Rockets is null ? "" : $", rockets {p.Rockets}")}{(p.Stalled ? ", stalled" : "")}")))
+                    + Environment.NewLine + Counters.All("plane.") + Environment.NewLine + "air plane spawn [" + string.Join(" | ", Airframe.All.Select(f => f.Word)) + "] [spider] [air | target] | board | view | resupply | leave | remove | status";
+        }
+    }
+
+    public const string Usage = "air fly|missile|flak|catapult|blastnear|mount|gun|spot|strap|man|leave|ied|mine|minefield|vest|silo|launch|behemoth|detonate|disarm|hp|cam|status|guns|hands|counters ...";
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     static readonly bool Testing = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PZA_AIR_TEST_DIR"));   // set by our own test runner only
 
@@ -45,9 +132,41 @@ public static class AirConsole
                     new("3004-Walls.mod", foot, Quaternion.Identity),
                     new(Mounts.WallRecord, foot + new Vector3(-1.27f, 47.8f, 80.5f), Quaternion.Identity),
                 ]) { Tick = due }, "queued");
+            case "testrail" when Testing && TerrainExcavation.ReadSamples is { } read:   // 0.32.0 (rail_take.py): how far the ground stands over each piece of track
+            {
+                var over = (view?.RailSegs ?? []).Where(g => !g.InTunnel).Select((g, n) =>
+                {
+                    float most = -999f, drawn = -999f;
+                    foreach (float side in (float[])[-16f, -8f, 0f, 8f, 16f])
+                    foreach (float along in (float[])[-22f, -11f, 0f, 11f, 22f])   // the joints too, not only the middle
+                    {
+                        var p = g.Pos + new Vector3(g.WayA.Z, 0, -g.WayA.X) * side + g.WayA * along;
+                        var (cd, rd) = global::Meitou.Data.World.WorldLayout.ToSample(p.X, p.Z);
+                        int c = (int)Math.Floor(cd), r = (int)Math.Floor(rd);
+                        var h = read(c, r, 2, 2).Select(global::Meitou.Data.World.WorldLayout.RawToHeight).ToArray();
+                        float u = (float)(cd - c), v = (float)(rd - r);
+                        most = MathF.Max(most, float.Lerp(float.Lerp(h[0], h[1], u), float.Lerp(h[2], h[3], u), v) - p.Y);
+                        if (RailTunnelView.DrawnHeight(p.X, p.Z) is { } dh) drawn = MathF.Max(drawn, dh - p.Y);
+                    }
+                    return (n, g.Pos, most, drawn);
+                }).ToList();
+                return (null, $"{over.Count} open pieces, {over.Count(o => o.most > 0f)} under ground: " + string.Join(" ", over.Select(o => $"{o.n}@{o.Pos.X:0},{o.Pos.Z:0}={o.most.ToString("0.0", Inv)}/{o.drawn.ToString("0.0", Inv)}")));
+            }
             case "panel" when Testing:   // 0.30.0 (tests/headless/build_take.py): open or fold the panel, and where its buttons are
                 if (a.Count > 1 && a[1] is "open" or "fold") AirUi.Dock?.Fold(a[1] == "fold");
                 return (null, AirUi.Dock?.Buttons() ?? "no panel");
+            case "testfloor" when Testing && a.Count >= 2 && Num(a[1]) is { } trial: ShipShow.Trial = (int)trial; return (null, $"deck shape {(int)trial}");
+            case "testground" when Testing && a.Count >= 4 && Num(a[1]) is { } gx && Num(a[2]) is { } gz && Num(a[3]) is { } gy:   // what the walking map says there
+                return (new PlaneCommand("ground") { Tick = due, Aim = new((float)gx, (float)gy, (float)gz) }, "queued: see the log");
+            case "testaloft" when Testing && a.Count >= 2 && Num(a[1]) is { } up:   // bomb_take.py: the first craft this high over the ground
+                return (new PlaneCommand("aloft", view?.Planes is [var high, ..] ? high.Id : 0) { Tick = due, Speed = (float)up }, view?.Planes.Length > 0 ? "queued" : "no aircraft");
+            case "testkey" when Testing && a.Count >= 2 && Enum.TryParse<global::Meitou.Game.Host.Input.Key>(a[1], true, out var pressed):   // the channel has no key presses
+                FlightView.LetGo();
+                return (null, FlightView.TakeKey(pressed, false, false, false) ? $"{pressed}: the plane's" : $"{pressed}: not the plane's");
+            case "testlook" when Testing && a.Count >= 3 && Num(a[1]) is { } round && Num(a[2]) is { } over:   // spider_take.py: the craft from all sides (degrees)
+                FlightView.LookTo((float)round * MathF.PI / 180, (float)over * MathF.PI / 180);
+                return (null, "looking round");
+            case "testcircuit" when Testing: return (new PlaneCommand("circuit", view?.Planes is [var own, ..] ? own.Id : 0) { Tick = due }, view?.Planes.Length > 0 ? "queued: it flies a circuit from the carrier" : "no aircraft");
             case "testunlock" when Testing:   // Prototype Harpoon Turrets, the research the turret comes with
                 return (new DebugResearch(DebugResearchAction.Unlock, "3002-gamedata.base") { Tick = due }, "queued");
             case "testput" when Testing && a.Count >= 5 && Id(a[1]) is { } put && Num(a[2]) is { } tpx && Num(a[3]) is { } tpy && Num(a[4]) is { } tpz:
@@ -78,6 +197,8 @@ public static class AirConsole
                 }, "queued");
             case "man" when a.Count >= 3 && int.TryParse(a[1], NumberStyles.Integer, Inv, out int mm) && mm > 0 && Id(a[2]) is { } gunner:
                 return (new MountCommand("man", mm, Gunner: gunner) { Tick = due }, "queued");
+            case "job" when a.Count >= 3 && int.TryParse(a[1], NumberStyles.Integer, Inv, out int jm) && jm > 0 && Id(a[2]) is { } crew:   // 0.44.0
+                return (new MountCommand("job", jm, Gunner: crew) { Tick = due }, "queued");
             case "spot" when a.Count >= 3 && int.TryParse(a[1], NumberStyles.Integer, Inv, out int sm) && sm > 0 && a[2] == "off":
                 return (new MountCommand("unspot", sm) { Tick = due }, "queued");
             case "spot" when a.Count >= 4 && int.TryParse(a[1], NumberStyles.Integer, Inv, out int sm2) && sm2 > 0 && Num(a[2]) is { } sx && Num(a[3]) is { } sz:
@@ -268,10 +389,15 @@ public static class AirConsole
                 return (new BehemothCommand("stop", a.Count >= 3 && int.TryParse(a[2], NumberStyles.Integer, Inv, out int sid) ? sid : 0) { Tick = due }, "queued");
             case "behemoth" when a.Count >= 2 && a[1] == "detonate":
                 return (new BehemothCommand("detonate", a.Count >= 3 && int.TryParse(a[2], NumberStyles.Integer, Inv, out int did) ? did : 0) { Tick = due }, "queued");
+            case "behemoth" when a.Count >= 2 && a[1] == "roam":   // 2026-12-28: roam now [town] | roam leave | roam
+                if (a.Count >= 3 && a[2] is "now" or "leave")
+                    return (new BehemothCommand("roam", a[2] == "leave" ? 1 : 0, Town: a.Count > 3 ? string.Join(' ', a.Skip(3)) : null) { Tick = due }, "queued");
+                return (null, view?.Roam is not { } ro ? "roaming behemoth: off" : ro.Phase < RoamPhase.March ? $"roaming behemoth: {ro.Phase}, next visit in {ro.NextHours.ToString("0.0", Inv)} h, health {(ro.Share * 100).ToString("0", Inv)}%"
+                    : string.Create(Inv, $"roaming behemoth: {ro.Phase} {ro.Town} at {ro.At.X / 10:0} {ro.At.Z / 10:0} m, {Vector3.Distance(ro.At, ro.TownAt) / 10:0} m from the town, {ro.Minutes:0.0} min, health {ro.Share * 100:0}%"));
             case "behemoth" when a.Count >= 2 && a[1] == "clear":
                 return (new BehemothCommand("clear") { Tick = due }, "queued");
             case "behemoth":
-                return (null, "air behemoth spawn <x> <z> [iron|titan|canon|cyl] [yaw<degrees>] | walk <x> <z> | follow | mount | dismount | drive <fwd> <turn> | fly [alt_m] | land | kneel | stand | stomp | sweep | slam | wow | flourish | fire [x z] | strike <Town|x z> | laser [Town|x z] | palm [x z] | stop | detonate | clear");
+                return (null, "air behemoth roam [now [Town]|leave] | spawn <x> <z> [iron|titan|canon|cyl] [yaw<degrees>] | walk <x> <z> | follow | mount | dismount | drive <fwd> <turn> | fly [alt_m] | land | kneel | stand | stomp | sweep | slam | wow | flourish | fire [x z] | strike <Town|x z> | laser [Town|x z] | palm [x z] | stop | detonate | clear");
             case "eye" when a.Count >= 2 && a[1] is "clear" or "cancel":
                 return (new EyeCommand("clear") { Tick = due }, "queued");
             case "eye" when a.Count >= 2 && OrbitalEye.TryParseKind(a[1], out var eyeKind):
@@ -293,6 +419,19 @@ public static class AirConsole
                 int mid = MissileApi.Launch(ls, new Vector3(lx * 10f, 0, lz * 10f));
                 return (null, mid > 0 ? $"missile {mid} launching from silo {ls}" : MissileApi.CanLaunch(ls, new Vector3(lx * 10f, 0, lz * 10f), out var why) ? "refused" : "refused: " + why);
             }
+            // 2026-12-27 (dev, the headless proofs): what is in <who>'s hands, watched as WASD does; "load": the Reload button's ask; "fire x y z": a press from the hip
+            case "hands" when a.Count >= 6 && Id(a[1]) is { } hip && a[2] == "fire" && Num(a[3]) is { } hx && Num(a[4]) is { } hy && Num(a[5]) is { } hz:
+                return (null, FoundryApi.CarbineFire(hip, new Vector3(hx, hy, hz), false) ? "fire asked" : "refused (reloading, cycling or too many asks)");
+            case "hands" when a.Count >= 3 && Id(a[1]) is { } loader && a[2] == "load":
+                return (null, FoundryApi.CarbineReload(loader) ? "reload asked" : "refused");
+            case "hands" when a.Count >= 2 && Id(a[1]) is { } armed:
+            {
+                FoundryApi.CarbineWatch(armed, false);
+                string state = FoundryApi.CarbineState(armed, out int rounds, out int magazine, out float reload, out float cycle, out bool noAmmo)
+                    ? string.Create(Inv, $"rounds {rounds}/{magazine} reload {reload:0.00} cycle {cycle:0.00} no_ammo {noAmmo}") : "no gun up";
+                string pair = view?.Pistols.Where(p => p.Id == armed).Select(p => string.Create(Inv, $"pistols right {p.Right} left {p.Left} loads {p.Loads} raised {p.Raised} rides {p.Rides} drives {p.One} yaw {p.Yaw:0.000}")).FirstOrDefault() ?? "pistols away";
+                return (null, $"hands: {state}; {pair}; switch {(Pistols.On ? "on" : "off")}");
+            }
             case "carbine" when a.Count >= 5 && Id(a[1]) is { } shooter && Num(a[2]) is { } cx && Num(a[3]) is { } cy && Num(a[4]) is { } cz:
                 // 0.17.39 (dev, the headless proofs): <shooter> fires the Scrap Carbine down the sights at the point (u), as WASD's CarbineFire
                 return (null, FoundryApi.CarbineFire(shooter, new Vector3(cx, cy, cz), true) ? "fire asked" : "refused (reloading, cycling or too many asks)");
@@ -309,11 +448,19 @@ public static class AirConsole
                     + string.Join("; ", view.Mounts.Select(m => $"{m.Id} gunner c:{m.Gunner.Slot}.{m.Gunner.Generation} target '{m.Target}' fired {m.Fired} chance {m.Chance:0.00}"))
                     + $"; charges: {view.Charges.Count(c => !c.Mine)} IEDs, {view.Charges.Count(c => c.Mine)} mines"
                     + "\n" + string.Join("\n", view.Report));
+            case "guns":   // 0.46.2: "air status" is the admin's line in the game, so the guns had no way to be read one by one
+                return (null, view is null ? "no air view yet" : view.Mounts.Length == 0 ? "no guns" : string.Join("\n", view.Mounts.Select(m =>
+                    string.Create(Inv, $"gun {m.Id} {Mounts.Name(m.Kind)} gunner {(m.Gunner.IsNone ? "none" : $"c:{m.Gunner.Slot}.{m.Gunner.Generation}")} target '{m.Target}' fired {m.Fired} reload {m.Reload:0.0}"))));
             case "cam" when a.Count >= 2 && ShellCamCore.Parse(a[1]) is { } mode:
                 ShellCamCore.Mode = mode;
                 return (null, "shell camera: " + ShellCamCore.Describe(mode));
             case "cam":
                 return (null, "shell camera: " + ShellCamCore.Describe(ShellCamCore.Mode) + " (air cam off|big|all)");
+            case "rad" when a.Count >= 3 && a[1] == "age" && int.TryParse(a[2], NumberStyles.Integer, Inv, out int older):   // 0.33.0, test only
+                return (new ChargeCommand("radage", older) { Tick = tick + 1 }, $"every radiation zone {older} game hours older");
+            case "rad":
+                return (null, view is null ? "no air view yet" : $"radiation {(view.RadiationDays < 0 ? "off" : $"on, {view.RadiationDays} day(s) of hot ground")}, {view.Radiation.Length} zone(s)" + string.Concat(view.Radiation.Select(z =>
+                    string.Create(Inv, $"\n  {z.Id} at ({z.At.X / 10:0}, {z.At.Z / 10:0}) m, age {z.Age:0} s, haze {RadRule.Haze(z.Age, 0, 0):0.00}, ground {RadRule.Ground(z.Age, z.Days, 0, 0):0.00} over {RadRule.GroundReach(z.Age, z.Days) / 10:0} m"))));
             case "counters":
                 return (null, Counters.All(a.Count > 1 ? a[1] : ""));
         }

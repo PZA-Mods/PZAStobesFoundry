@@ -465,6 +465,11 @@ public static class StobeWalker
     // Stobe Behemoth VehicleFramework Walker ("pza-stobe-walker")
     // ---------------------------------------------------------
 
+    // How far the Stobe's and the Strider's ankles tilt. VehicleFramework 0.5 holds a foot on a slope only that far, so at the default 30
+    // degrees they climbed at half speed and refused 28 degree slopes. 0.4 keeps its 30: there the figure also decides which slopes a route
+    // may take. WalkerDefinition.Dig came with 0.5.0.
+    static float ClimbAnkle() => (typeof(WalkerDefinition).GetProperty("Dig") is null ? 30f : 40f) * MathF.PI / 180f;
+
     static VehicleDefinition BuildDefinition()
     {
         const float S = BehemothRig.ScaleIronGiant;   // 0.22x (~23.3 m Iron Giant scale)
@@ -570,6 +575,7 @@ GunArm(false, S),
             TurnRate = 1.15f,
             Acceleration = 55f,
             BackShare = 0.65f,
+            AnkleTilt = ClimbAnkle(),
             KnockSpeed = 120f,
             Recovery = 0.8f,
             RiseSeconds = 3.5f,
@@ -870,6 +876,7 @@ GunArm(false, S),
             TurnRate = 2.1f,
             Acceleration = 90f,
             BackShare = 0.75f,
+            AnkleTilt = ClimbAnkle(),
             KnockSpeed = 95f,
             Recovery = 1.0f,
             RiseSeconds = 2.2f,

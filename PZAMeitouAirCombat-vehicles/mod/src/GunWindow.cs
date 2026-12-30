@@ -191,7 +191,7 @@ public sealed class GunWindow(AirFrame frame)
         b.Text["lbVestHint"] = T("Detonates the vest of the first selected character (or your only vest wearer). Press twice within 3 seconds. The blast is an IED's, centred on the wearer, and it is a crime like any other attack.");
         if (vests.Length > 0) names.Add("Boom_0");
         PzaWindow.Enable(b, [.. names]);
-        Window.Paragraphs(b, "lstHelp", string.Join("\n\n", new[] { Translations.Help1, Translations.Help2, Translations.Help3, Translations.Help4, Translations.Help6, Translations.Help7, Translations.Help8, Translations.Help9, Translations.Help10, Translations.Help11, Translations.Help15, Translations.Help12, Translations.Help14, Translations.Help16, Translations.Help17, Translations.Help18, Translations.Help13, Translations.Help5 }.Select(T)));
+        Window.Paragraphs(b, "lstHelp", string.Join("\n\n", new[] { Translations.Help1, Translations.Help2, Translations.Help3, Translations.Help4, Translations.Help6, Translations.Help7, Translations.Help8, Translations.Help9, Translations.Help10, Translations.Help25, Translations.Help20, Translations.Help11, Translations.Help15, Translations.Help12, Translations.Help19, Translations.Help14, Translations.Help16, Translations.Help17, Translations.Help21, Translations.Help22, Translations.Help23, Translations.Help24, Translations.Help18, Translations.Help13, Translations.Help5 }.Select(T)));
     }
 
     long _vestPrimed, _bhDetPrimed;

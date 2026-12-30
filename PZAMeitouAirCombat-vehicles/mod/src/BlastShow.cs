@@ -46,7 +46,7 @@ sealed class BlastShow(ModContext context)
     public bool Big(Vector3 at, long seq, double now, float scale, bool rendered = false)
     {
         float s = Math.Clamp(scale, 0.2f, 2f);
-        string dust = context.GroundEffect(at) ?? "Dustkick01";
+        string dust = GroundDust.At(context, at);
         var rng = new Random(unchecked((int)(seq * 2654435761L)));
         // t = 0: the flash, hard and short, and a small fire core (the style has more dirt than fire)
         bool any = Play("kenshi_sparks", EffectAnchor.At(at).Sized(rendered ? MathF.Min(3f * s, 1.5f) : 3f * s), 0.4f);
@@ -96,7 +96,7 @@ sealed class BlastShow(ModContext context)
     /// <summary>0.20.0: Stobe's ground slam: a wall of the ground's dust runs out as far as the wave throws people, stones jump. No flash, no fire.</summary>
     public bool Slam(Vector3 at, long seq, double now, float scale)
     {
-        string dust = context.GroundEffect(at) ?? "Dustkick01";
+        string dust = GroundDust.At(context, at);
         float s = Math.Clamp(scale / BehemothRig.ScaleIronGiant, 0.3f, 4.5f), size = MathF.Min(MathF.Sqrt(s), 1.8f), reach = Behemoths.SlamRadius(scale) * Behemoths.SlamReach * 0.85f;
         bool any = Play(dust, EffectAnchor.At(at).Lit().Sized(4f * size), 1.0f) | Play("DustKick_Wisps", EffectAnchor.At(at).Lit().Sized(3f * size), 1.8f)
                  | Play("kenshi_sparks", EffectAnchor.At(at).Sized(1.3f), 0.4f);
@@ -125,7 +125,7 @@ sealed class BlastShow(ModContext context)
     /// <summary>0.22.0: Stobe sets a foot down: the ground's dust is pushed out from under it, in two rings, by his size.</summary>
     public bool Step(Vector3 at, double now, float scale)
     {
-        string dust = context.GroundEffect(at) ?? "Dustkick01";
+        string dust = GroundDust.At(context, at);
         float s = Math.Clamp(scale / BehemothRig.ScaleIronGiant, 0.3f, 4.5f), size = MathF.Min(MathF.Pow(s, 0.8f), 3.4f);   // a 106 m Stobe's puffs are 3.4 times the 23 m one's
         bool any = Play("DustKick_Wisps", EffectAnchor.At(at).Lit().Sized(2.6f * size), 1.2f);
         (double T, float R, float Size, int N)[] rings = [(0.0, 75f, 2.6f, 6), (0.18, 135f, 2.0f, 8)];
@@ -148,7 +148,7 @@ sealed class BlastShow(ModContext context)
     /// </summary>
     public bool Collapse(Vector3 at, long seq, double now, bool rendered = false)
     {
-        string dust = context.GroundEffect(at) ?? "Dustkick01";
+        string dust = GroundDust.At(context, at);
         bool any = false;
         if (!rendered)
         {
@@ -205,7 +205,7 @@ sealed class BlastShow(ModContext context)
             if (landed || old)
             {
                 context.StopTrail(anchor);
-                if (landed) Play(context.GroundEffect(c.P) ?? "Dustkick01", EffectAnchor.At(c.P).Lit().Sized(1.6f * c.Size), 0.6f);
+                if (landed) Play(GroundDust.At(context, c.P), EffectAnchor.At(c.P).Lit().Sized(1.6f * c.Size), 0.6f);
                 _chunks.RemoveAt(i);
                 Counters.Add(landed ? "show.chunk_landed" : "show.chunk_old");
                 continue;

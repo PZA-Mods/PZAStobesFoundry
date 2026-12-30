@@ -30,7 +30,7 @@ public readonly record struct BehemothView(
 /// <summary>One detached tumbling Behemoth part after detonation (machinima breakup debris).</summary>
 public readonly record struct BehemothDebrisView(int Id, string Mesh, Vector3 Pos, Quaternion Rot, float Scale, bool Guns = false);   // Guns: his arm guns were on (0.27.2)
 
-public sealed class Behemoths
+public sealed partial class Behemoths
 {
     public const int MaxBehemoths = 6;
     public const int MaxDebris = 96;
@@ -242,6 +242,10 @@ public sealed class Behemoths
     CharacterId _exemptRider = CharacterId.None;
 
     /// <summary>True while a Behemoth is firing its own stomp/sweep so its shoulder rider is never knocked off or hurt.</summary>
+    /// <summary>0.49.4: the faction whose people and vehicles the step now landing spares (null: nobody): a Behemoth on his own does not trample his side.</summary>
+    int? _sparedFaction;
+    public bool Spares(int? faction) => _sparedFaction is { } f && faction == f;
+
     public bool IsExemptRider(CharacterId id) => !_exemptRider.IsNone && _exemptRider == id;
 
     static float GroundAt(World world, float x, float z, float hintY)
@@ -494,11 +498,12 @@ public sealed class Behemoths
         return foes >= 3;
     }
 
-    Behemoth? Find(int id) => id > 0 ? _list.Find(x => x.Id == id) : (_list.Count > 0 ? _list[^1] : null);
+    Behemoth? Find(int id) => id > 0 ? _list.Find(x => x.Id == id) : _list.FindLast(x => !Roams(x));   // an order without a number is never for the roaming one
 
     public void Command(World world, BehemothCommand c, Action<string> note, Action<Vector3, byte> fx,
         Action<Vector3, float, float, string, byte> blast, Action<Vector3, Vector3, float>? onCityAssault = null)
     {
+        if (c.Ask == "roam") { RoamCommand(world, c, note); return; }
         if (c.Ask is not ("flourish" or "spawn" or "wow" or "armguns" or "boost") && Find(c.Id) is { ActionKind: Flourish } showing
             && (c.Ask != "drive" || MathF.Abs(c.Forward) > 0.01f || MathF.Abs(c.Turn) > 0.01f))
             EndFlourish(showing, "order");
@@ -780,7 +785,7 @@ public sealed class Behemoths
                 if (!AirMath.Ok(new Vector3(center.X, 0f, center.Z)))
                 {
                     if (ally is not null) center = ally.Pos + ForwardOf(ally.Yaw) * halfSep;
-                    else { note("behemoth duel: bad coordinates"); return; }
+                    else { note("behemoth duel: there is no Behemoth of yours here to duel. Spawn one first: air behemoth spawn <x> <z>"); return; }
                 }
                 if (ally is null)
                 {
@@ -1389,6 +1394,15 @@ public sealed class Behemoths
     }
 
     /// <summary>Applies Foundry blast damage to every live Behemoth within blast radius; triggers 15-part Detonate when HP hits 0.</summary>
+    /// <summary>How many stand and their health in all (the hit cue: whether the player's own shell told).</summary>
+    public (int Count, float Health) Standing()
+    {
+        int n = 0;
+        float health = 0f;
+        foreach (var b in _list) if (b.Hp > 0f) (n, health) = (n + 1, health + b.Hp);
+        return (n, health);
+    }
+
     public void ApplyBlast(World world, Vector3 at, float radius, float damage, string what, Action<string> note,
         Action<Vector3, byte> fx, Action<Vector3, float, float, string, byte> blast)
     {
@@ -1418,6 +1432,7 @@ public sealed class Behemoths
     /// move that carries his whole body, he bursts at once (0.28.0: high in the air he crashes first). Either way he is out of the fight from this moment.</summary>
     void Die(World world, Behemoth b, Action<string> note, Action<Vector3, byte> fx, Action<Vector3, float, float, string, byte> blast)
     {
+        if (Roams(b)) _roamDead = true;
         if (b.Altitude > 60f * b.Scale + 40f && !FullClip(b.ActionKind))
         {
             if (!_list.Remove(b)) return;
@@ -2035,6 +2050,7 @@ public sealed class Behemoths
                     // Iron Man Palm Rocket! When airborne, rains downward from the sky onto targets below!
                     var parts = BuildParts(ToView(b));
                     var palmPos = parts[8].Pos;   // index 8 = HandR
+                    RoamLay(b, palmPos, GunSpec.Rocket.Shell.Speed);
                     var aimDir = b.HasFireAim ? Vector3.Normalize(b.FireAim - palmPos)
                                : b.Altitude > 25f ? Vector3.Normalize(ForwardOf(b.Yaw) * 0.65f + new Vector3(0f, -0.76f, 0f))
                                : Vector3.Normalize(ForwardOf(b.Yaw) + new Vector3(0f, 0.08f, 0f));
@@ -2087,6 +2103,7 @@ public sealed class Behemoths
                     var (muzzle, along) = StobeCannon.Muzzle(parts[4].Pos, parts[4].Rot, parts[5].Pos, true, b.Scale);
                     if (b.HasFireAim && Vector3.Dot(b.FireAim - muzzle, along) < 60f * b.Scale) muzzle = parts[5].Pos;   // too near for the long barrel: from the wrist
                     float spd = GunSpec.Field.Shell.Speed;
+                    RoamLay(b, muzzle, spd);
                     Vector3 aimDir;
                     if (b.HasFireAim)
                     {
@@ -2114,6 +2131,7 @@ public sealed class Behemoths
                     var (muzzle, along) = StobeCannon.Muzzle(parts[7].Pos, parts[7].Rot, parts[8].Pos, false, b.Scale);
                     if (b.HasFireAim && Vector3.Dot(b.FireAim - muzzle, along) < 60f * b.Scale) muzzle = parts[8].Pos;   // too near for the long barrel: from the wrist
                     float spd = ShellSpec.Flak.Speed;
+                    RoamLay(b, muzzle, spd);
                     Vector3 aimDir;
                     if (b.HasFireAim)
                     {
@@ -2398,12 +2416,13 @@ public sealed class Behemoths
             // Footfall crush shockwave + wide ActiveRagdoll ground-tremor stumble for nearby bystanders (rider immune!)
             _immuneBehemothId = b.Id;
             _exemptRider = b.Rider;
+            _sparedFaction = b.Autonomous && b.Faction >= 0 ? b.Faction : null;
             try
             {
                 blast(footAt, 48f * b.Scale + 24f, 40f * MathF.Max(1f, ratio), $"behemoth {b.Id} footstep", 2);
                 stumble?.Invoke(footAt, 180f * b.Scale + 85f, 0.55f, false);
             }
-            finally { _immuneBehemothId = 0; _exemptRider = CharacterId.None; }
+            finally { _immuneBehemothId = 0; _exemptRider = CharacterId.None; _sparedFaction = null; }
             fx(footAt, BehemothPace.StepFx(b.Scale));
             Counters.Add("behemoth.step");
         }
@@ -2430,6 +2449,8 @@ public sealed class Behemoths
             b.AiStrafeTimer = 3.5f + NextAi01(ref b.AiRng) * 3.5f;
             b.AiStrafeSign = NextAi01(ref b.AiRng) < 0.5f ? -1f : 1f;
         }
+
+        if (RoamOrders(b)) return;   // 2026-12-28: he leaves, or waits outside
 
         // 1. Acquire target: hostile Behemoth first (Kaiju Duel / Faction Clash!), else nearest hostile character
         Behemoth? rival = null;
@@ -2463,9 +2484,12 @@ public sealed class Behemoths
         }
         else if (!string.IsNullOrEmpty(b.AssaultTown))
         {
+            if (RoamMarches(b)) return;
             // Coordinated 2-Stobe City Assault: march on target town, split buildings between Alpha & Bravo, screen defenders!
             var tdata = world.SystemOf<global::Meitou.Simulation.Aggro.AggroSystem>()?.Towns;
             var site = tdata is not null ? FindAssaultSite(tdata, b.AssaultTown, b.Pos) : null;
+            if (site is null && RoamMarches(b, noTown: true)) return;
+            if (site is null && Roams(b) && RoamTarget(world, out bool up) is { } spot) (targetPos, aimPos, hasTarget, targetIsAir) = (spot, spot, true, up);
             if (site is not null && tdata is not null)
             {
                 float cdx = site.Position.X - b.Pos.X, cdz = site.Position.Z - b.Pos.Z;
@@ -2512,6 +2536,11 @@ public sealed class Behemoths
                     }
                 }
 
+                if (Roams(b) && RoamTarget(world, out bool flies) is { } seen)
+                {
+                    (targetPos, aimPos, hasTarget, targetIsAir) = (seen, seen, true, flies);
+                }
+
                 // Primary siege objective: demolish every intact destructible building in the city!
                 if (!hasTarget)
                 {
@@ -2535,6 +2564,7 @@ public sealed class Behemoths
                     }
                     else
                     {
+                        if (Roams(b)) { _roamBroke = true; b.HasGoal = false; return; }   // he turns away himself (StepRoam)
                         // City leveled! Victory roar!
                         string fallen = b.AssaultTown;
                         b.AssaultTown = "";
@@ -2681,7 +2711,9 @@ public sealed class Behemoths
         }
 
         // 5. Attack selection when attack cooldown is ready and roughly facing target
-        if (b.AiAttackCooldown <= 0f && yawErr < 0.85f)
+        float palmReach = b.AiPalmCooldown <= 0f && OnGround(b) && !targetIsAir && !targetIsBuilding ? 0.95f * PalmRunMax * b.Scale : 0f;
+        if (b.AiAttackCooldown <= 0f && yawErr < 0.85f && !BehemothMath.AttackReaches(dist, palmReach)) Counters.Add("behemoth.ai_too_far");
+        else if (b.AiAttackCooldown <= 0f && yawErr < 0.85f && RoamReady(b))
         {
             b.Yaw = yawToTarget;
             b.Kneeling = false;
@@ -2722,7 +2754,7 @@ public sealed class Behemoths
                 return;
             }
 
-            if (dist <= 1550f)
+            if (dist <= BehemothMath.ShotReach)
             {
                 // Mid/long-range arsenal: Nuclear Laser (on cooldown), Field Gun, Flak Burst, Palm Rockets!
                 float laserChance = targetIsBuilding ? 0.58f : 0.42f;
@@ -2951,6 +2983,7 @@ public sealed class Behemoths
 
     public void Hash(ref StateHasher h)
     {
+        HashRoam(ref h);
         h.Add(_list.Count);
         foreach (var b in _list) { h.Add(b.Id); h.Add(b.Pos); h.Add(b.Yaw); h.Add(b.Speed); h.Add(b.Hp); h.Add(b.Lost); h.Add(b.KneelBlend); h.Add(b.Altitude); h.Add(b.Flying); h.Add(b.ActionKind); h.Add(b.Team); h.Add(b.Autonomous); h.Add(b.Faction); }
         h.Add(_dying.Count);

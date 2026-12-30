@@ -9,10 +9,22 @@ using Meitou.Simulation.Carriers;
 namespace PZA.AirCombat.Meitou;
 
 /// <summary>Console / Dock command for Raillines: demo_loop, add_node, spawn_train, reverse, stop, start, board, repair, clear.</summary>
-public sealed record RailCommand(string Ask, Vector3 At = default, CharacterId Target = default, float Radius = 460f) : SimCommand;
+public sealed record RailCommand(string Ask, Vector3 At = default, CharacterId Target = default, float Radius = PlaceRule.LoopRadius) : SimCommand
+{
+    /// <summary>0.32.0: a loop's facing; which end of the track add_node builds on (None: the nearer one).</summary>
+    public float Yaw { get; init; }
+    public RailEnd End { get; init; }
+}
 
-/// <summary>One 40 u (4 m) track segment for AirFrame rendering (InTunnel + Portal: 1=entry, 2=exit).</summary>
-public readonly record struct RailSegView(int Id, Vector3 Pos, float Yaw, float Pitch, bool Broken, bool InTunnel = false, byte Portal = 0);
+/// <summary>One track segment of about 40 u (4 m) for AirFrame rendering (InTunnel + Portal: 1=entry, 2=exit). 0.32.0: its ends and the way the line runs at
+/// each, so that it is drawn from joint to joint along the curve.</summary>
+public readonly record struct RailSegView(int Id, Vector3 Pos, float Yaw, float Pitch, bool Broken, bool InTunnel = false, byte Portal = 0)
+{
+    public Vector3 A { get; init; }
+    public Vector3 B { get; init; }
+    public Vector3 WayA { get; init; }
+    public Vector3 WayB { get; init; }
+}
 
 /// <summary>One articulated armored train car (CarIndex 0 = locomotive, 1+ = flatbed gun car) for AirFrame rendering.</summary>
 public readonly record struct RailCarView(int Id, int CarIndex, Vector3 Pos, float Yaw, float Pitch, float Roll, bool Moving, bool Derailed, float Hp, float MaxHp);
@@ -29,7 +41,7 @@ public sealed class Raillines
     sealed class Seg
     {
         public int Id;
-        public Vector3 A, B, Mid;
+        public Vector3 A, B, Mid, WayA, WayB;
         public float Yaw, Pitch, DistStart, Length;
         public bool Broken;
         public bool InTunnel;
@@ -63,8 +75,9 @@ public sealed class Raillines
     int _nextSegId, _nextTrainId;
     bool _exploding;
 
-    static float GroundAt(World world, float x, float z, float hintY)
+    static float GroundAt(World world, float x, float z, float hintY, TerrainExcavation? terrain = null)
     {
+        if (terrain?.Natural(world, x, z) is { } natural) return natural;   // as it was before the railway's own cuts
         float gy = world.Walkability.GroundHeight(x, z, float.IsFinite(hintY) ? hintY + 300f : 100000f);
         return float.IsFinite(gy) ? gy : (float.IsFinite(hintY) ? hintY : 0f);
     }
@@ -83,19 +96,10 @@ public sealed class Raillines
                 if (!AirMath.Ok(new Vector3(c.At.X, 0f, c.At.Z))) { note("rail loop: bad coordinates"); return; }
                 ClearInternal(world, note, terrain);
                 float rx = Math.Clamp(c.Radius, 240f, 1200f);
-                float rz = rx * 0.72f;
-                const int pts = 24;
-                float baseY = GroundAt(world, c.At.X, c.At.Z, c.At.Y);
-                for (int i = 0; i < pts; i++)
-                {
-                    float a = i / (float)pts * MathF.Tau;
-                    float x = c.At.X + MathF.Cos(a) * rx;
-                    float z = c.At.Z + MathF.Sin(a) * rz;
-                    float y = GroundAt(world, x, z, c.At.Y);
-                    if (forceTunnel && i >= 3 && i <= 9)
-                        y = MathF.Min(y, baseY - 24f); // drive straight through a hillside as an enclosed tunnel!
-                    _nodes.Add(new Vector3(x, y, z));
-                }
+                foreach (var p in RailPath.Oval(c.At, rx, c.Yaw)) _nodes.Add(p with { Y = GroundAt(world, p.X, p.Z, c.At.Y, terrain) });
+                if (forceTunnel)   // level through whatever rises between its two mouths; over open ground it stands as a gallery
+                    for (int i = TunnelFrom + 1; i < TunnelTo; i++)
+                        _nodes[i] = _nodes[i] with { Y = MathF.Min(_nodes[i].Y, float.Lerp(_nodes[TunnelFrom].Y, _nodes[TunnelTo].Y, (i - TunnelFrom) / (float)(TunnelTo - TunnelFrom))) };
                 _loop = true;
                 RebuildSegments(world, terrain, forceTunnel);
                 SpawnTrainInternal(note, fx);
@@ -107,25 +111,36 @@ public sealed class Raillines
             case "add_node":
             {
                 if (!AirMath.Ok(new Vector3(c.At.X, 0f, c.At.Z))) { note("rail add_node: bad coordinates"); return; }
-                if (_nodes.Count >= MaxNodes) { note("rail add_node: max nodes reached"); return; }
                 var p = c.At;
-                p.Y = GroundAt(world, p.X, p.Z, p.Y);
-                if (_nodes.Count > 0 && Vector3.Distance(_nodes[^1], p) < 25f) { note("rail add_node: too close to previous node"); return; }
-                // Close into a loop if clicked near the first node (with >= 3 nodes)
-                if (_nodes.Count >= 3 && Vector3.Distance(_nodes[0], p) < 60f)
+                p.Y = GroundAt(world, p.X, p.Z, p.Y, terrain);
+                var (does, end) = RailPath.Click(_nodes, _loop, c.End, p, MaxNodes);
+                if (does is RailClick.TooNear or RailClick.Pick) { note("rail add_node: too close to the end of the track"); return; }
+                if (does == RailClick.Closed) { note("rail add_node: the track is a closed loop (clear it to lay another)"); return; }
+                bool close = does == RailClick.Close;
+                if (does == RailClick.Full || RailPath.Line(Joined(p, end, close), close, SegLen).Count - 1 > MaxSegs)
+                {
+                    note("rail add_node: the track is as long as it gets");
+                    return;
+                }
+                if (close)
                 {
                     _loop = true;
                     RebuildSegments(world, terrain);
                     fx(p, 2);
+                    Counters.Add("rail.closed");
                     note($"raillines: closed loop ({_segs.Count} segments, {_totalLen / 10f:0} m)!");
                     return;
                 }
-                _loop = false;
-                _nodes.Add(p);
+                if (end == RailEnd.First)
+                {
+                    _nodes.Insert(0, p);
+                    if (_train is { } moved) moved.S += Vector3.Distance(p, _nodes[1]);   // the line's start moved: the train stays where it is (nearly)
+                }
+                else _nodes.Add(p);
                 RebuildSegments(world, terrain);
                 fx(p, 2);
                 Counters.Add("rail.add_node");
-                note($"raillines: node #{_nodes.Count} laid at {AirSystem.V(p)} ({_segs.Count} segments)");
+                note($"raillines: node #{_nodes.Count} laid at {AirSystem.V(p)}{(end == RailEnd.First ? " at the first end" : "")} ({_segs.Count} segments)");
                 return;
             }
             case "spawn_train":
@@ -217,6 +232,15 @@ public sealed class Raillines
         note($"raillines: Armored Train #{id} (3 cars, {t.MaxHp:0} HP) rolling on the line!");
     }
 
+    /// <summary>The ready-made tunnel's mouths: from which node of the oval to which.</summary>
+    const int TunnelFrom = 3, TunnelTo = 9;
+
+    /// <summary>The nodes with one more at that end (closing: as they are).</summary>
+    List<Vector3> Joined(Vector3 p, RailEnd end, bool close) => close ? _nodes : end == RailEnd.First ? [p, .. _nodes] : [.. _nodes, p];
+
+    public Vector3[] NodeViews() => [.. _nodes];
+    public bool Loop => _loop;
+
     void RebuildSegments(World world, TerrainExcavation? terrain = null, bool forceTunnelSpan = false)
     {
         _segs.Clear();
@@ -224,48 +248,37 @@ public sealed class Raillines
         if (_nodes.Count < 2) return;
 
         int spanCount = _loop ? _nodes.Count : _nodes.Count - 1;
+        var line = new List<Vector3> { _nodes[0] };
+        var spanOf = new List<int>();
+        for (int i = 0; i < spanCount; i++)
+            foreach (var q in RailPath.Span(_nodes, _loop, i, SegLen).Skip(1)) { line.Add(q); spanOf.Add(i); }
+        var ground = line.Select(q => GroundAt(world, q.X, q.Z, q.Y, terrain)).ToArray();
+        RailPath.Grade(line, ground, _loop);
+        var ways = RailPath.Ways(line, _loop);
         float dist = 0f;
         var cutPairs = new List<(Vector3 A, Vector3 B, bool InTunnel)>();
-        for (int i = 0; i < spanCount && _segs.Count < MaxSegs; i++)
+        for (int i = 0; i + 1 < line.Count && _segs.Count < MaxSegs; i++)
         {
-            var a = _nodes[i];
-            var b = _nodes[(i + 1) % _nodes.Count];
-            float spanLen = Vector3.Distance(a, b);
-            int sub = Math.Max(1, (int)MathF.Round(spanLen / SegLen));
-            for (int j = 0; j < sub && _segs.Count < MaxSegs; j++)
+            Vector3 p0 = line[i], p1 = line[i + 1], d = p1 - p0;
+            float len = d.Length(), cover = (ground[i] - p0.Y + ground[i + 1] - p1.Y) * 0.5f;
+            if (len < 1f) continue;
+            bool inTunnel = cover >= 14f || (forceTunnelSpan && spanOf[i] >= TunnelFrom && spanOf[i] < TunnelTo);
+            _segs.Add(new Seg
             {
-                float u0 = j / (float)sub, u1 = (j + 1) / (float)sub;
-                var p0 = Vector3.Lerp(a, b, u0);
-                var p1 = Vector3.Lerp(a, b, u1);
-                float g0 = GroundAt(world, p0.X, p0.Z, p0.Y);
-                float g1 = GroundAt(world, p1.X, p1.Z, p1.Y);
-                float graded0 = MathF.Min(g0, p0.Y + 6f);
-                float graded1 = MathF.Min(g1, p1.Y + 6f);
-                float cover = ((g0 - graded0) + (g1 - graded1)) * 0.5f;
-                bool inTunnel = cover >= 14f || (forceTunnelSpan && i >= 3 && i <= 8);
-                p0.Y = graded0;
-                p1.Y = graded1;
-                var d = p1 - p0;
-                float len = d.Length();
-                if (len < 1f) continue;
-                float horiz = MathF.Sqrt(d.X * d.X + d.Z * d.Z);
-                float yaw = MathF.Atan2(d.X, d.Z);
-                float pitch = -MathF.Atan2(d.Y, MathF.Max(1f, horiz));
-                _segs.Add(new Seg
-                {
-                    Id = ++_nextSegId,
-                    A = p0,
-                    B = p1,
-                    Mid = (p0 + p1) * 0.5f,
-                    Yaw = yaw,
-                    Pitch = pitch,
-                    DistStart = dist,
-                    Length = len,
-                    InTunnel = inTunnel,
-                });
-                cutPairs.Add((p0, p1, inTunnel));
-                dist += len;
-            }
+                Id = ++_nextSegId,
+                A = p0,
+                B = p1,
+                WayA = ways[i],
+                WayB = ways[i + 1],
+                Mid = (p0 + p1) * 0.5f,
+                Yaw = MathF.Atan2(d.X, d.Z),
+                Pitch = -MathF.Atan2(d.Y, MathF.Max(1f, MathF.Sqrt(d.X * d.X + d.Z * d.Z))),
+                DistStart = dist,
+                Length = len,
+                InTunnel = inTunnel,
+            });
+            cutPairs.Add((p0, p1, inTunnel));
+            dist += len;
         }
         // Tag entry (1) & exit (2) portals on contiguous tunnel runs
         int n = _segs.Count;
@@ -521,7 +534,7 @@ public sealed class Raillines
     }
 
     public RailSegView[] SegViews() => _segs.Count == 0 ? [] :
-        [.. _segs.Select(s => new RailSegView(s.Id, s.Mid, s.Yaw, s.Pitch, s.Broken, s.InTunnel, s.Portal))];
+        [.. _segs.Select(s => new RailSegView(s.Id, s.Mid, s.Yaw, s.Pitch, s.Broken, s.InTunnel, s.Portal) { A = s.A, B = s.B, WayA = s.WayA, WayB = s.WayB })];
 
     public RailCarView[] CarViews()
     {
@@ -539,6 +552,7 @@ public sealed class Raillines
     public void Hash(ref StateHasher h)
     {
         h.Add(_nodes.Count);
+        foreach (var q in _nodes) { h.Add(q.X); h.Add(q.Z); }
         h.Add(_loop);
         h.Add(_segs.Count);
         foreach (var s in _segs) { h.Add(s.Id); h.Add(s.Broken); }

@@ -6,7 +6,7 @@ using Meitou.Game.Audio;
 
 namespace PZA.AirCombat.Meitou;
 
-public enum SynthKind { Motor, Crack, Thud, Whoosh, Siren, LaserBeam, BeaconBeep, OrbitalCrack, LaserCharge, Zap, Chirp }
+public enum SynthKind { Motor, Crack, Thud, Whoosh, Siren, LaserBeam, BeaconBeep, OrbitalCrack, LaserCharge, Zap, Chirp, Geiger }
 
 public sealed class Synth(SynthKind kind, uint seed, int rate = Synth.Rate) : ISampleStream
 {
@@ -53,9 +53,26 @@ public sealed class Synth(SynthKind kind, uint seed, int rate = Synth.Rate) : IS
             SynthKind.LaserCharge => LaserCharge(t, noise),
             SynthKind.Zap => Zap(t, noise),
             SynthKind.Chirp => Chirp(t, noise),
+            SynthKind.Geiger => Geiger(noise),
             _ => Whoosh(t, noise),
         };
         return float.IsFinite(v) ? Math.Clamp(v, -1f, 1f) : 0f;
+    }
+
+    /// <summary>0.33.0: the counter's clicks a second (the frame sets it, the audio thread reads it).</summary>
+    public volatile float Clicks;
+    float _click, _ring;
+
+    /// <summary>0.33.0: a radiation counter: clicks at random moments, Clicks of them a second on average, each a 2 ms snap with a short ring.</summary>
+    float Geiger(float noise)
+    {
+        float per = Clicks;
+        if (per > 0f && (Noise() * 0.5f + 0.5f) * rate < MathF.Min(per, 60f)) (_click, _ring) = (1f, 0f);
+        if (_click < 0.001f) return 0f;
+        _ring += 2f * MathF.PI * 2600f / rate;
+        float v = _click * (0.45f * MathF.Cos(_ring) + 0.3f * noise);
+        _click *= MathF.Exp(-1f / (0.0016f * rate));
+        return v;
     }
 
     float Noise()

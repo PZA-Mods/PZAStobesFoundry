@@ -17,6 +17,7 @@ using Meitou.Data.Gameplay.Combat;
 using Meitou.Simulation;
 using Meitou.Simulation.Bodies;
 using Meitou.Simulation.Combat;
+using Meitou.Simulation.Population;
 
 namespace PZA.AirCombat.Meitou;
 
@@ -30,13 +31,38 @@ public readonly record struct CarbineAsk(string Verb, CharacterId Id, Vector3 Po
 }
 
 /// <summary>A watched carbine for the views: held now, rounds in the magazine, the reload and the cycle left (0..1), no Scrap Rounds carried, ADS state, and exact 3D aim point.</summary>
-public readonly record struct CarbineView(CharacterId Id, bool Held, int Rounds, int Magazine, float Reload, float Cycle, bool NoAmmo, bool Ads, Vector3 ShooterPos = default, Vector3 AimPoint = default, bool HasAim = false);
+public readonly record struct CarbineView(CharacterId Id, bool Held, int Rounds, int Magazine, float Reload, float Cycle, bool NoAmmo, bool Ads, Vector3 ShooterPos = default, Vector3 AimPoint = default, bool HasAim = false)
+{
+    /// <summary>2026-12-27: the Scrap Pistols are out: the arms are PistolPose's.</summary>
+    public bool Pistols { get; init; }
+    /// <summary>2026-12-27: and their holder rides a board or sits in a vehicle: no cone in front, each arm has its own reach (PistolRules P6).</summary>
+    public bool Rides { get; init; }
+}
 
 /// <summary>One Scrap Carbine bullet tracer for AirFrame: muzzle, exact impact/end point, bullet speed (u/s), and whether it hit a body or terrain.</summary>
 public readonly record struct CarbineTracer(Vector3 From, Vector3 To, float Speed, bool BodyHit, bool GroundHit);
 
-sealed class Carbines
+sealed class Carbines(PopulationData data)
 {
+    /// <summary>2026-12-27: the Scrap Pistols; fired through the same asks (Pistols.cs).</summary>
+    readonly Pistols _pistols = new(data);
+    /// <summary>2026-12-27: VehicleFramework's vehicles this tick (AirSystem's link); empty without it.</summary>
+    public Func<World, IReadOnlyList<VehicleTarget>> VehicleNow { get; init; } = _ => [];
+
+    /// <summary>What someone rides (any mod's hold counts: a board, a seat).</summary>
+    Ride RideOf(World world, CharacterId id)
+    {
+        if (!world.Characters.TryResolveNext(id, out int slot) || world.Characters.Cold(slot)?.ModHold is null) return Ride.None;
+        foreach (var v in VehicleNow(world))
+            if (Array.IndexOf(v.Riders, id) is var seat and >= 0) return new(true, seat == v.DriverSeat, v.Riders);
+        return new(true, false, []);
+    }
+
+    /// <summary>2026-12-27: the grade of each round this system fired, for the armour it ignores (AirSystem.HitLanding); the newest 256.</summary>
+    readonly SortedDictionary<int, RoundGrade> _grades = [];
+    /// <summary>Whether this system fired <paramref name="round"/>, and the share of armour its grade ignores (a shot by the game's own AI: as a plain one).</summary>
+    public (bool Mine, float Share) PiercesOf(int round) => _grades.TryGetValue(round, out var g) ? (true, PistolRules.Pierces(g)) : (false, PistolRules.Pierces(RoundGrade.Plain));
+
     /// <summary>The Scrap Carbine's CROSSBOW record and the mesh of its round (the record's live ammo; CarbineShots hears NPCs' shots by it).</summary>
     public const string CrossbowId = "2-PZAStobesFoundry.mod";
     public const string RoundMesh = @".\mods\PZAStobesFoundry\models\pza_carbine_none.mesh";
@@ -48,7 +74,10 @@ sealed class Carbines
 
     sealed class Gun
     {
-        public int Rounds = CarbineRules.Magazine;
+        public RoundLoad Load = new(CarbineRules.Magazine, 0, 0);
+        public int Rounds => Load.Count;
+        /// <summary>2026-12-27: the pistols are out in its place; a reload was asked for, and the pistols get it too (Step).</summary>
+        public bool Pistols, AskPistols;
         public float Cycle, CycleFull = 1f, Reload, ReloadFull = 1f;
         public long Shots, WatchedAt;
         public bool Held, NoAmmo, Ads;
@@ -85,6 +114,29 @@ sealed class Carbines
         {
             // 0.17.36: FoundryApi.CarbineAim: the crosshair's point every tick; a raised carbine turns its shooter to it (Step)
             (gun.Ads, gun.Aim, gun.Aiming) = (a.Ads, a.Point, AirMath.Ok(a.Point));
+            return;
+        }
+        if (a.Verb == "reload" && Pistols.On) gun.AskPistols = true;
+        if (_pistols.OutOf(Key(a.Id)) is { Gun: { } pistol } pair && world.Characters.TryResolveNext(a.Id, out int ps) && world.Characters.Cold(ps) is { } pc)
+        {
+            if (a.Verb != "fire") return;
+            if (a.HasRay)
+            {
+                if (Zero(world, ps, pistol.Stats.Range, a.Eye, a.Forward, pair.Ride.Mates) is not { } spot) { Counters.Add("carbine.zero.bad_ray"); return; }
+                a = a with { Point = spot };
+            }
+            if (!AirMath.Ok(a.Point)) return;
+            ref var faces = ref world.Characters.Next[ps];
+            if (!pair.Ride.Held && CarbineRules.YawTo(faces.Position, a.Point, NearAim) is { } way && !CarbineRules.InCone(faces.Yaw, way))
+            {
+                (gun.Aim, gun.AimHold) = (a.Point, CarbineRules.HoldRaised);
+                Counters.Add("carbine.refused.outside_cone");
+                return;
+            }
+            gun.AimHold = 0f;
+            var (who, down) = (a.Id, a.Ads);
+            _pistols.Fire(world, pair, a.Id, ps, pc, a.Point, a.Ads, note, (in global::Meitou.Data.Gameplay.Combat.CrossbowStats st, Vector3 muzzle, Vector3 dir, RoundGrade g, ulong counter) =>
+                Round(world, who, ps, pc, st, muzzle, dir, down, g, counter, "Scrap Pistol", fx, hitBehemoth) is not null);
             return;
         }
         if (!Holder(world, a.Id, out int slot, out var cold, out var x))
@@ -127,7 +179,13 @@ sealed class Carbines
     {
         long k = Key(id);
         if (_guns.TryGetValue(k, out var g)) return g;
-        if (_guns.Count >= MaxGuns) return null;
+        if (_guns.Count >= MaxGuns)
+        {
+            // 2026-12-27: guns that are not full are kept (Step); the one unwatched longest makes room
+            long old = _guns.MinBy(kv => (kv.Value.WatchedAt, kv.Key)).Key;
+            if (!Pistols.On || tick - _guns[old].WatchedAt <= WatchTicks) return null;
+            _guns.Remove(old);
+        }
         return _guns[k] = new Gun { WatchedAt = tick };
     }
 
@@ -163,42 +221,60 @@ sealed class Carbines
         if (!(to.LengthSquared() > 1e-6f)) return;
         var dir = Vector3.Normalize(to);
 
+        var grade = Pistols.On ? gun.Load.Next : RoundGrade.Plain;
+        if (Round(world, a.Id, slot, cold, x.Stats, muzzle, dir, a.Ads, grade, (1UL << 40) | ((ulong)gun.Shots << 3), "Scrap Carbine", fx, hitBehemoth) is not { } shot) return;
+        gun.Load = gun.Load.Fired();
+        gun.Shots++;
+        gun.SinceShot = 0f;
+        float blend = CarbineRules.Blend(StatGetter.Get(cold, StatsEnumerated.Crossbows, false), StatGetter.Get(cold, StatsEnumerated.Dexterity, false));
+        var tune = AirSettings.Now.Carbine;
+        gun.Cycle = gun.CycleFull = tune.Cycle >= 0f ? tune.Cycle : RangedFormulas.ReloadTime(blend, x.Stats.ReloadMin, x.Stats.ReloadMax);
+        Counters.Add(a.Ads ? "carbine.shot_ads" : "carbine.shot_hip");
+        if (gun.Shots <= 3 || gun.Shots % 25 == 0)
+            note($"carbine: c:{a.Id.Slot}.{a.Id.Generation} shot {gun.Shots} ({gun.Rounds} left), {shot.Damage:0} pierce, spread {shot.Spread:0.0} deg{(a.Ads ? " down the sights" : "")}, next in {gun.Cycle:0.00} s");
+    }
+
+    /// <summary>One round of a hand gun into the world, with its flash, its streak and its case: how hard and how wide it went; null: it could not be launched.</summary>
+    (float Damage, float Spread)? Round(World world, CharacterId id, int slot, CharacterCold cold, in global::Meitou.Data.Gameplay.Combat.CrossbowStats stats, Vector3 muzzle, Vector3 dir, bool ads,
+        RoundGrade grade, ulong counter, string name, Action<Vector3, byte> fx, Action<Vector3, Vector3, float, string>? hitBehemoth)
+    {
+        var table = world.Characters;
+        if (world.SystemOf<CombatSystem>() is not { } combat) return null;
+        ref var hot = ref table.Next[slot];
+        float range = stats.Range * PistolRules.Range(grade);
         float skill = StatGetter.Get(cold, StatsEnumerated.Crossbows, false);
         float perception = StatGetter.Get(cold, StatsEnumerated.Perception, false);
-        float spread = CarbineRules.Spread(RangedFormulas.Deviation(x.Stats.AccuracyDeviation, skill, perception), a.Ads);
-        ulong key = Rng.Key(a.Id);
-        ulong counter = (1UL << 40) | ((ulong)gun.Shots << 3);
+        float spread = CarbineRules.Spread(RangedFormulas.Deviation(stats.AccuracyDeviation, skill, perception), ads);
+        ulong key = Rng.Key(id);
         float u = Rng.Float(Rng.Hash(world.Seed, key, RngPurpose.Ranged, counter));
         float spin = Rng.Float(Rng.Hash(world.Seed, key, RngPurpose.Ranged, counter + 1));
         float w = Rng.Float(Rng.Hash(world.Seed, key, RngPurpose.Ranged, counter + 2));
         dir = RangedFormulas.Deviate(dir, u * spread, spin);
         var tune = AirSettings.Now.Carbine;
-        float damage = (x.Stats.PierceMin + w * (x.Stats.PierceMax - x.Stats.PierceMin)) * tune.Damage;   // 0.17.38: the feel's damage
+        float damage = (stats.PierceMin + w * (stats.PierceMax - stats.PierceMin)) * tune.Damage * PistolRules.Damage(grade);   // 0.17.38: the feel's damage
 
         // 0.15.4: the round's intended target, the first body off the shooter's faction along its line (CarbineRules); a player's aimed hit
         // on it is an assault (Projectile.Turret), and the victim fights back, as when attacking
-        var (target, targetGen) = FirstBody(world, slot, cold.Faction, muzzle, dir * x.Stats.Range);
-        hitBehemoth?.Invoke(muzzle, muzzle + dir * x.Stats.Range, damage, "Scrap Carbine");
-        var round = new RoundSpec(slot, hot.Generation, cold.Faction, cold.IsPlayer, skill, muzzle, dir, x.Stats.ShotSpeed, x.Stats.Range, damage,
+        var (target, targetGen) = FirstBody(world, slot, cold.Faction, muzzle, dir * range);
+        hitBehemoth?.Invoke(muzzle, muzzle + dir * range, damage, name);
+        var round = new RoundSpec(slot, hot.Generation, cold.Faction, cold.IsPlayer, skill, muzzle, dir, stats.ShotSpeed, range, damage,
             RangedFormulas.FriendlyAvoidance(StatGetter.Get(cold, StatsEnumerated.FriendlyFire, false)), RoundMesh, target, targetGen,
             Assault: cold.IsPlayer && target >= 0);
         Counters.Add(target >= 0 ? "carbine.shot_at_body" : "carbine.shot_at_nothing");
-        int id = ProjectileLaunch.Launch(combat, round);
-        if (id < 0)
+        int shot = ProjectileLaunch.Launch(combat, round);
+        if (shot < 0)
         {
             Counters.Add("carbine.launch_failed");
-            return;
+            return null;
         }
-        OwnRounds[id] = 0;
+        OwnRounds[shot] = 0;
+        _grades[shot] = grade;
+        while (_grades.Count > 256) _grades.Remove(_grades.Keys.First());
+        if (Pistols.On) Pistols.Throw(muzzle - dir * 3f, hot.Yaw, Rng.Hash(world.Seed, key, RngPurpose.Ranged, counter + 3));
         while (OwnRounds.Count > 64) foreach (var old in OwnRounds.Keys.Order().Take(16)) OwnRounds.TryRemove(old, out _);
-        gun.Rounds--;
-        gun.Shots++;
-        gun.SinceShot = 0f;
-        float blend = CarbineRules.Blend(skill, StatGetter.Get(cold, StatsEnumerated.Dexterity, false));
-        gun.Cycle = gun.CycleFull = tune.Cycle >= 0f ? tune.Cycle : RangedFormulas.ReloadTime(blend, x.Stats.ReloadMin, x.Stats.ReloadMax);
         fx(muzzle, 12);
         // Compute exact tracer endpoint (body chest, else terrain intersection along flight ray, else max range)
-        var endPt = muzzle + dir * x.Stats.Range;
+        var endPt = muzzle + dir * range;
         bool bodyHit = target >= 0 && target < table.Next.Length && table.Next[target].Alive;
         bool groundHit = false;
         if (bodyHit)
@@ -209,7 +285,7 @@ sealed class Carbines
         {
             // Step along the ray to catch ground/hill impacts for spark & dust feedback
             const int steps = 16;
-            float stepLen = x.Stats.Range / steps;
+            float stepLen = range / steps;
             for (int k = 1; k <= steps; k++)
             {
                 var p = muzzle + dir * (stepLen * k);
@@ -222,17 +298,15 @@ sealed class Carbines
                 }
             }
         }
-        Tracers.Enqueue(new CarbineTracer(muzzle, endPt, MathF.Max(200f, x.Stats.ShotSpeed), bodyHit, groundHit));
+        Tracers.Enqueue(new CarbineTracer(muzzle, endPt, MathF.Max(200f, stats.ShotSpeed), bodyHit, groundHit));
         while (Tracers.Count > 32) Tracers.TryDequeue(out _);
-        Counters.Add(a.Ads ? "carbine.shot_ads" : "carbine.shot_hip");
-        if (gun.Shots <= 3 || gun.Shots % 25 == 0)
-            note($"carbine: c:{a.Id.Slot}.{a.Id.Generation} shot {gun.Shots} ({gun.Rounds} left), {damage:0} pierce, spread {spread:0.0} deg{(a.Ads ? " down the sights" : "")}, next in {gun.Cycle:0.00} s");
+        return (damage, spread);
     }
 
     void StartReload(Gun gun, CharacterCold cold, CrossbowInstance x, Action<string> note, Action<bool, string, string[]> say)
     {
         if (gun.Reload > 0f || gun.Rounds >= CarbineRules.Magazine) return;
-        if (Ammunition.FirstCarried(cold.Inventory, x.Data) < 0)
+        if (!Pistols.Carries(cold.Inventory))
         {
             if (!gun.NoAmmo) say(true, "No Scrap Rounds left.", []);
             gun.NoAmmo = true;
@@ -247,37 +321,47 @@ sealed class Carbines
     }
 
     /// <summary>One tick: the cycles and reloads run down; a finished reload takes the rounds from the inventory; lapsed watches are dropped.</summary>
-    public void Step(World world, float dt)
+    public void Step(World world, float dt, Action<string> note, Action<bool, string, string[]> say)
     {
         List<long>? drop = null;
         foreach (var (k, gun) in _guns)
         {
-            if (world.Tick - gun.WatchedAt > WatchTicks && gun.Reload <= 0f && gun.Cycle <= 0f) { (drop ??= []).Add(k); continue; }
+            if (world.Tick - gun.WatchedAt > WatchTicks && gun.Reload <= 0f && gun.Cycle <= 0f && (!Pistols.On || gun.Rounds >= CarbineRules.Magazine && !_pistols.Busy(k))) { (drop ??= []).Add(k); continue; }
             var id = new CharacterId((int)(k >> 32), (int)(uint)k);
             gun.Held = Holder(world, id, out int hs, out var cold, out var x);
+            var pair = _pistols.Step(world, k, id, dt, note, say, gun.AskPistols, Pistols.On ? RideOf(world, id) : Ride.None);
+            gun.AskPistols = false;
+            // whoever is gone, or carries neither any more, is forgotten
+            if (Pistols.On && !gun.Held && pair is null && world.Tick - gun.WatchedAt > WatchTicks && gun.Reload <= 0f) { (drop ??= []).Add(k); continue; }
+            bool carbine = gun.Held;
+            gun.Pistols = pair is { Out: true };
+            if (gun.Pistols && world.Characters.TryResolveNext(id, out int armed) && world.Characters.Cold(armed) is { } armedCold) (gun.Held, hs, cold) = (true, armed, armedCold);
             gun.AimHold = MathF.Max(0f, gun.AimHold - dt);
             if (gun.SinceShot >= 0f) gun.SinceShot = gun.SinceShot + dt > 60f ? -1f : gun.SinceShot + dt;
-            bool up = gun.Held && world.Tick - gun.WatchedAt <= WatchTicks && (gun.Ads || gun.SinceShot is >= 0f and < CarbineRules.HoldRaised);
+            bool up = gun.Held && world.Tick - gun.WatchedAt <= WatchTicks && (gun.Ads || (gun.Pistols ? pair!.SinceShot : gun.SinceShot) is >= 0f and < CarbineRules.HoldRaised);
             gun.Raised = up ? MathF.Min(MathF.Max(gun.Raised, 0f) + dt, 60f) : -1f;
             if (gun.Held) Hold(world, hs, cold, gun, up || gun.AimHold > 0f, dt);
             if (gun.Cycle > 0f) gun.Cycle = MathF.Max(0f, gun.Cycle - dt);
-            if (gun.Reload <= 0f) continue;
+            // 2026-12-27: between fights the carbine tops itself up
+            if (Pistols.On && carbine && !gun.Pistols && gun.Rounds < CarbineRules.Magazine && gun.Reload <= 0f && gun.SinceShot is < 0f or > PistolRules.TopUpAfter
+                && (world.Tick + hs) % 15 == 0 && Pistols.Carries(cold.Inventory) && _pistols.Nearest(world, hs, cold) > PistolRules.Quiet) StartReload(gun, cold, x, note, say);
+            if (gun.Reload <= 0f || gun.Pistols) continue;   // the hands are busy with the pistols: the magazine change waits
             gun.Reload -= dt;
             if (gun.Reload > 0f) continue;
             gun.Reload = 0f;
-            if (!gun.Held) continue;   // put away or knocked down mid-reload: nothing goes in
-            int want = CarbineRules.Loaded(gun.Rounds, CarbineRules.Magazine);
-            int got = 0;
-            while (got < want && Ammunition.UseOne(cold.Inventory, x.Data.AmmoId)) got++;
-            gun.Rounds += got;
+            if (!carbine) continue;   // put away or knocked down mid-reload: nothing goes in
+            int had = gun.Rounds;
+            gun.Load = Pistols.Fill(cold.Inventory, gun.Load, CarbineRules.Magazine);
+            int got = gun.Rounds - had;
             gun.NoAmmo = got == 0;
             Counters.Add(got > 0 ? "carbine.reloaded" : "carbine.reload_no_ammo");
         }
         if (drop is not null) foreach (long k in drop) _guns.Remove(k);
+        _pistols.Forget(_guns.Keys);
         // 0.15.4: the poses for the animation's parallel step (read-only there, replaced whole here)
         var poses = new Dictionary<long, (float SinceShot, float Raised, float Reload, float ReloadFull)>();
         foreach (var (k, gun) in _guns)
-            if (gun.Held && !gun.Moving && (gun.Raised >= 0f || gun.Reload > 0f || gun.SinceShot is >= 0f and < CarbineRules.ShotSeconds))
+            if (gun.Held && !gun.Pistols && !gun.Moving && (gun.Raised >= 0f || gun.Reload > 0f || gun.SinceShot is >= 0f and < CarbineRules.ShotSeconds))
                 poses[k] = (gun.SinceShot, gun.Raised, gun.Reload, gun.ReloadFull);
         s_poses = poses;
     }
@@ -317,7 +401,7 @@ sealed class Carbines
     {
         if (!AirSettings.Now.CarbineCommandOnly) return true;
         if (!table.TryResolveNext(attacker, out int slot) || table.Cold(slot) is not { IsPlayer: true } c) return true;
-        if (c.Fighter?.Crossbow?.Data.StringId != CrossbowId) return true;
+        if (!Pistols.Ours(c.Fighter?.Crossbow?.Data.StringId)) return true;
         if (c.Medical is { Dead: true } or { Incapacitated: true }) return true;
         __result = false;
         Counters.Add("carbine.melee_blocked");
@@ -334,7 +418,7 @@ sealed class Carbines
             if (!table.Next[s].Alive || table.Cold(s) is not { IsPlayer: true } c) continue;
             var id = table.IdOf(s);
             long k = Key(id);
-            bool carbine = on && c.Fighter?.Crossbow?.Data.StringId == CrossbowId;
+            bool carbine = on && Pistols.Ours(c.Fighter?.Crossbow?.Data.StringId);
             _ordered.TryGetValue(k, out var mine);
             if (!carbine)
             {
@@ -397,12 +481,18 @@ sealed class Carbines
         gun.Moving = AirMath.Ok(gun.Was) && dt > 0f && flat.Length() / dt > CarbineRules.MoveSpeed;
         gun.Was = hot.Position;
         if (!up) return;
-        if (cold.DrawnWeapon != BowHold)
+        if (gun.Pistols)
+        {
+            // the carbine stays on the back; the hands are the pistols' (PistolPose)
+            if (cold.DrawnWeapon == BowHold) cold.DrawnWeapon = WeaponKinds.None;
+        }
+        else if (cold.DrawnWeapon != BowHold)
         {
             cold.DrawnWeapon = BowHold;
             Counters.Add("carbine.drawn");
         }
         // the turn: toward CarbineAim's point every tick, or toward a press refused outside the cone (AimHold)
+        if (gun.Pistols && cold.ModHold is not null) return;   // a rider is never turned
         if ((gun.AimHold > 0f || gun.Aiming) && CarbineRules.YawTo(hot.Position, gun.Aim, NearAim) is { } want) hot.Yaw = CarbineRules.Turn(hot.Yaw, want, dt);
     }
 
@@ -417,13 +507,14 @@ sealed class Carbines
     /// generation, or (-1, 0). Alive and not carried, the click hull by its race (CombatSystem.HullHalf; lying: as high as wide).</summary>
     /// <summary>0.17.38 (Z): the crosshair's point for a ray from the view: every body but the shooter (alive, not carried; FirstBody's hull) and
     /// the ground, out to the carbine's range plus the camera's distance.</summary>
-    static Vector3? Zero(World world, int shooter, float range, Vector3 eye, Vector3 forward)
+    static Vector3? Zero(World world, int shooter, float range, Vector3 eye, Vector3 forward, CharacterId[]? mates = null)
     {
         var table = world.Characters;
         var bodies = new List<(Vector3, Vector3)>();
         for (int s = 0; s < table.HighWater; s++)
         {
             if (s == shooter || !table.Next[s].Alive || table.Cold(s) is not { Race: { } race, Medical: { } med, CarriedBy.IsNone: true }) continue;
+            if (mates is { Length: > 0 } && Array.Exists(mates, m => m.Slot == s && m.Generation == table.Next[s].Generation)) continue;   // the shooter's own passengers
             float k = 0.5f * med.ScaleK;
             float hy = med.Incapacitated || med.Prone ? MathF.Max(race.HullX, race.HullZ) : race.HullY;
             bodies.Add((table.Next[s].Position, new Vector3(race.HullX * k, hy * k, race.HullZ * k)));
@@ -451,18 +542,46 @@ sealed class Carbines
 
     public void Hash(ref StateHasher h)
     {
+        _pistols.Hash(ref h);
+        h.Add(_grades.Count);
+        foreach (var (round, grade) in _grades) { h.Add(round); h.Add((int)grade); }
         h.Add(_ordered.Count);
         foreach (var (k, o) in _ordered.OrderBy(e => e.Key)) { h.Add(k); h.Add((int)o); }
         h.Add(_leftOff.Count);
         h.Add(_guns.Count);
         foreach (var (k, g) in _guns)
         {
-            h.Add(k); h.Add(g.Rounds); h.Add(g.Cycle); h.Add(g.Reload); h.Add(g.Shots); h.Add(g.SinceShot); h.Add(g.Raised);
+            h.Add(k); h.Add(g.Rounds); h.Add(g.Load.Fine); h.Add(g.Load.Match); h.Add(g.Cycle); h.Add(g.Reload); h.Add(g.Shots); h.Add(g.SinceShot); h.Add(g.Raised);
         }
     }
 
+    /// <summary>The pistols that are out, for the picture.</summary>
+    public PistolView[] PistolViews(World world)
+    {
+        var shown = new List<PistolView>();
+        foreach (var (k, g) in _guns)
+            if (g.Pistols && _pistols.View(world, k, new CharacterId((int)(k >> 32), (int)(uint)k), g.Aim, g.Aiming, g.Raised >= 0f) is { } v) shown.Add(v);
+        return [.. shown];
+    }
+
+    /// <summary>What a view reads while the pistols are out: both magazines as one; loading or cycling only when neither hand can fire.</summary>
+    static CarbineView PistolState(CharacterId id, Gun g, Pistols.Pair p)
+    {
+        bool ready = p.Ready(0) || p.Ready(1);
+        float loads = 0f, cycle = 0f;
+        if (!ready)
+            for (int h = 0; h < 2; h++)
+                if (p.Has[h] && p.Load[h].Count > 0 && p.Reload[h] <= 0f) cycle = MathF.Max(cycle, Math.Clamp(p.Cycle[h] / PistolRules.Cycle, 0f, 1f));
+                else if (p.Has[h] && p.Reload[h] > 0f) loads = Math.Clamp(p.Reload[h] / p.Full[h], 0f, 1f);
+        if (cycle > 0f) loads = 0f;
+        return new(id, true, p.Rounds, p.Holds, loads, cycle, p.NoAmmo, g.Ads, g.Was, g.Aim, g.Aiming && AirMath.Ok(g.Was) && AirMath.Ok(g.Aim)) { Pistols = true, Rides = p.Ride.Held };
+    }
+
+    /// <summary>Whether this one's gun is aimed by the player's own hand right now (the hit cue).</summary>
+    public bool AimedByHand(CharacterId id) => _guns.TryGetValue(((long)id.Slot << 32) | (uint)id.Generation, out var g) && (g.Aiming || g.AimHold > 0f);
+
     public CarbineView[] Views() =>
-        [.. _guns.Select(kv => new CarbineView(new CharacterId((int)(kv.Key >> 32), (int)(uint)kv.Key), kv.Value.Held, kv.Value.Rounds,
+        [.. _guns.Select(kv => kv.Value.Pistols && _pistols.OutOf(kv.Key) is { } pair ? PistolState(new CharacterId((int)(kv.Key >> 32), (int)(uint)kv.Key), kv.Value, pair) : new CarbineView(new CharacterId((int)(kv.Key >> 32), (int)(uint)kv.Key), kv.Value.Held, kv.Value.Rounds,
             CarbineRules.Magazine, kv.Value.ReloadFull > 0 ? Math.Clamp(kv.Value.Reload / kv.Value.ReloadFull, 0f, 1f) : 0f,
             kv.Value.CycleFull > 0 ? Math.Clamp(kv.Value.Cycle / kv.Value.CycleFull, 0f, 1f) : 0f, kv.Value.NoAmmo, kv.Value.Ads,
             kv.Value.Was, kv.Value.Aim, kv.Value.Aiming && AirMath.Ok(kv.Value.Was) && AirMath.Ok(kv.Value.Aim)))];

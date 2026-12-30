@@ -7,7 +7,7 @@ using Meitou.Modding;
 
 namespace PZA.AirCombat.Meitou;
 
-public sealed class BuildingCollapse
+public sealed class BuildingCollapse : IDisposable
 {
     public const int MaxSmolder = 6;        // 6 ruins * 2 effects = max 12 effects (well inside Meitou's 64-effect cap)
     public const int MaxDecals = 16;        // display-side collapse scorch footprints merged into CraterShader.Now
@@ -173,9 +173,11 @@ public sealed class BuildingCollapse
     {
         _sites.Clear();
         _recentBlasts.Clear();
-        _bepu.Clear();
+        _bepu.Dispose();
         _lastDraw = double.NaN;
     }
+
+    public void Dispose() => Clear();
 
     static float Hash01(uint x)
     {

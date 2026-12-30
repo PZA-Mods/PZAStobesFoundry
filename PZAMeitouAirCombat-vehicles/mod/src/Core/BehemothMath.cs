@@ -102,6 +102,13 @@ public static class BehemothMath
         return a;
     }
 
+    /// <summary>0.49.4: his guns, rockets and laser reach this far (u).</summary>
+    public const float ShotReach = 1550f;
+
+    /// <summary>0.49.4: whether any attack of his reaches a target <paramref name="dist"/> away (the palm's dash: <paramref name="palmReach"/>, 0 when
+    /// it is not ready). He stops to attack only then; before, he stopped on every tick he was ready, however far the enemy was, and never got there.</summary>
+    public static bool AttackReaches(float dist, float palmReach) => dist <= ShotReach || dist < palmReach;
+
     /// <summary>B4: Heavy inertial steering step. Turns yaw toward <paramref name="targetYaw"/> by at most maxTurnRate * dt
     /// and accelerates speed smoothly within [0, maxSpeed]. Larger scale turns slower and strides slightly faster.</summary>
     public static (float Yaw, float Speed) SteerStep(float yaw, float speed, float targetYaw, float targetSpeed, float scale, float dt)

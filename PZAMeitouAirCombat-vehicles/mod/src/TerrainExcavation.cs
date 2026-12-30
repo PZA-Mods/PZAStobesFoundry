@@ -151,6 +151,10 @@ public sealed class TerrainExcavation
             int row = Math.Clamp((int)Math.Floor(r0d), 0, max);
             int cols = Math.Clamp((int)Math.Ceiling(c1d), 0, max) - col + 1;
             int rows = Math.Clamp((int)Math.Ceiling(r1d), 0, max) - row + 1;
+            // the pieces before and after this stretch count too (a cut's bank reaches less than four pieces along): where two stretches' patches overlap both
+            // must say the same, or the later one's shallow end fills the earlier one's bed (0.32.0: track that sank for a few metres at every joint)
+            bool ring = segs.Count > 2 && Vector3.Distance(segs[0].A, segs[^1].B) < 1f;
+            int from = ring ? start - 4 : Math.Max(0, start - 4), to = ring ? end + 4 : Math.Min(segs.Count, end + 4);
             start = end;
             if (cols < 2 || rows < 2 || cols > 96 || rows > 96) continue;
 
@@ -158,6 +162,8 @@ public sealed class TerrainExcavation
             try { ground = reader(col, row, cols, rows); }
             catch { continue; }
             if (ground.Length != cols * rows) continue;
+            for (int i = 0; i < ground.Length; i++)
+                if (Uncut(world, col + i % cols, row + i / cols) is { } was) ground[i] = was;
 
             var samples = (ushort[])ground.Clone();
             var changed = new bool[samples.Length];
@@ -171,10 +177,10 @@ public sealed class TerrainExcavation
                     var p = new Vector2((float)wx, (float)wz);
                     float bestD = float.MaxValue;
                     float targetY = 0f;
-                    for (int i = end - 1; i >= end - batch && i >= 0; i--)
+                    for (int i = from; i < to; i++)
                     {
-                        if (i >= segs.Count || segs[i].InTunnel != isTunnel) break;
-                        var (a, b, _) = segs[i];
+                        var (a, b, inTunnel) = segs[(i + segs.Count * 4) % segs.Count];
+                        if (inTunnel != isTunnel) continue;
                         var a2 = new Vector2(a.X, a.Z);
                         var ab = new Vector2(b.X - a.X, b.Z - a.Z);
                         float len2 = ab.LengthSquared();
@@ -190,8 +196,8 @@ public sealed class TerrainExcavation
                     if (bestD >= bankHalfW) continue;
                     int idx = rz * cols + cx;
                     float h0 = WorldLayout.RawToHeight(ground[idx]);
-                    float bedY = MathF.Max(LowestFloor, targetY - 1.5f);
-                    if (h0 <= bedY + 1.5f) continue;
+                    float bedY = MathF.Max(LowestFloor, targetY - 3.5f);   // the track's bed stands clear of it: at -1.5 the ground's own relief hid the sleepers
+                    if (h0 <= bedY) continue;
 
                     float blend = bestD <= flatHalfW ? 1f : 0.5f * (1f + MathF.Cos(((bestD - flatHalfW) / (bankHalfW - flatHalfW)) * MathF.PI));
                     float h1 = h0 + (bedY - h0) * blend;
@@ -201,6 +207,7 @@ public sealed class TerrainExcavation
                         samples[idx] = raw;
                         changed[idx] = true;
                         touched++;
+                        _uncut[(long)(row + rz) << 32 | (uint)(col + cx)] = (ground[idx], long.MaxValue);
                     }
                 }
             }
@@ -220,6 +227,32 @@ public sealed class TerrainExcavation
         foreach (string id in _railCutIds)
             world.Defer(new RemoveTerrainPatch(id) { Tick = world.Tick + 1 });
         _railCutIds.Clear();
+        foreach (long at in _uncut.Keys.ToArray())   // the cuts are gone two ticks from now: until then the ground still reads as cut
+            if (_uncut[at] is var (raw, until) && until == long.MaxValue) _uncut[at] = (raw, world.Tick + 2);
+            else if (until < world.Tick) _uncut.Remove(at);
+    }
+
+    /// <summary>The ground under the railway's own cuts as it was before them. 0.32.0: the whole line is laid anew with every piece added; measured on the
+    /// ground its last cuts had left, it found nothing to cut, the old cuts were taken away, and the earth closed over the track.</summary>
+    readonly Dictionary<long, (ushort Raw, long Until)> _uncut = [];
+
+    ushort? Uncut(World world, int col, int row) => _uncut.TryGetValue((long)row << 32 | (uint)col, out var u) && u.Until >= world.Tick ? u.Raw : null;
+
+    /// <summary>The height before the railway's cuts at a point they reach, or null where they do not.</summary>
+    public float? Natural(World world, float x, float z)
+    {
+        if (_uncut.Count == 0 || ReadSamples is not { } read) return null;
+        var (cd, rd) = WorldLayout.ToSample(x, z);
+        int max = WorldLayout.HeightmapSize - 2, c = Math.Clamp((int)Math.Floor(cd), 0, max), r = Math.Clamp((int)Math.Floor(rd), 0, max);
+        if (Uncut(world, c, r) is null && Uncut(world, c + 1, r) is null && Uncut(world, c, r + 1) is null && Uncut(world, c + 1, r + 1) is null) return null;
+        try
+        {
+            var g = read(c, r, 2, 2);
+            float H(int i, int j) => WorldLayout.RawToHeight(Uncut(world, c + i, r + j) ?? g[j * 2 + i]);
+            float u = (float)Math.Clamp(cd - c, 0, 1), v = (float)Math.Clamp(rd - r, 0, 1);
+            return float.Lerp(float.Lerp(H(0, 0), H(1, 0), u), float.Lerp(H(0, 1), H(1, 1), u), v);
+        }
+        catch { return null; }
     }
 
     public void ClearAll(World world)

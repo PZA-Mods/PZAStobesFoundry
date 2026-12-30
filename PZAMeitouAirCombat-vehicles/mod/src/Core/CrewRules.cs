@@ -13,6 +13,9 @@ public enum JobAnswer : byte { Start, Running, NoGun, Carried, Taken, Down }
 
 public enum GetUp : byte { Stay, Down, Ordered, JobRemoved, JobsOff }
 
+/// <summary>0.46.3: a gun-crew job in the Foundry's own save: the gun, its taker's name and place.</summary>
+public readonly record struct CrewSaved(int Gun, string Name, System.Numerics.Vector3 At);
+
 public static class CrewRules
 {
     public const string Prefix = "pza.gun.";
@@ -24,6 +27,24 @@ public static class CrewRules
     /// <summary>J1: the gun a job site names, or 0.</summary>
     public static int GunOf(string? site) => site is not null && site.StartsWith(Prefix, StringComparison.Ordinal)
         && int.TryParse(site.AsSpan(Prefix.Length), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int n) && n > 0 ? n : 0;
+
+    /// <summary>J4 (0.46.3): Meitou's save drops a job site it does not know, so a loaded gun-crew job names no gun. The Foundry's own save keeps who had which gun (name and place); a loaded
+    /// taker gets the nearest unused one of their name within this, u. A save from before has none: then the nearest free gun they were sitting at.</summary>
+    public const float Same = 100f;
+
+    /// <summary>J4: which of <paramref name="saved"/> belongs to a character of this name at this place, or -1.</summary>
+    public static int Match(IReadOnlyList<CrewSaved> saved, IReadOnlySet<int> used, string name, System.Numerics.Vector3 at)
+    {
+        int best = -1;
+        float near = Same;
+        for (int i = 0; i < saved.Count; i++)
+        {
+            if (used.Contains(i) || saved[i].Name != name) continue;
+            float d = new System.Numerics.Vector2(saved[i].At.X - at.X, saved[i].At.Z - at.Z).Length();
+            if (d < near) (best, near) = (i, d);
+        }
+        return best;
+    }
 
     /// <summary>J2.</summary>
     public static JobAnswer Job(bool gun, bool carried, bool mine, bool otherMans, bool able, bool walking)

@@ -122,4 +122,10 @@ public static class MissileApi
     }
 
     internal static bool TakeLaunch(out LaunchAsk ask) => s_launch.TryDequeue(out ask);
+
+    internal static void Clear()
+    {
+        s_pending.Clear();
+        while (s_launch.TryDequeue(out _)) { }
+    }
 }

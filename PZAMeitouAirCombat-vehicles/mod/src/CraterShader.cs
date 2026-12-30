@@ -40,6 +40,7 @@ public sealed class Craters
         1 => 42f,     // rocket / guided warhead
         6 => 48f,     // classic IED / mine
         9 => 60f,     // big IED / mine / vest (0.17.39 d: about 6 m, the user)
+        AirBombs.Fx => 78f,   // an aircraft's bomb
         16 => 250f,   // ballistic missile / MIRV warhead
         _ => 0f,
     };

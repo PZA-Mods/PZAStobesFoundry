@@ -4,7 +4,7 @@
 //   - Real UC & HN platoons via PopulationSystem.SpawnPlatoon (tagged "pza.skirmish")
 //   - Armed MadBeep vehicles (Puma technicals, Hog assault half-tracks, MWP1 walkers) dynamically fitted with
 //     Foundry drop-in turrets (Field Gun, Twin Flak, Rocket Pod) and crewed by the freshly realized NPCs
-//   - Dismounted escort infantry + 1 unmanned Foundry artillery/flak gun per flank (manned autonomously by NPCs)
+//   - Dismounted escort infantry + 1 Foundry artillery/flak gun per flank, manned by its platoon (a fallen gunner is replaced)
 //   - Optional Heavy mode ("skirmish heavy"): adds StobeWalkers + opposing UC & HN Kaiju Behemoths on Auto AI!
 // Guarded by HAS_VEHICLE_FRAMEWORK + NoInlining so PZAStobesFoundry still runs cleanly without VehicleFramework.
 using System.Numerics;
@@ -37,7 +37,6 @@ public sealed class Skirmish
     const float BehemothOffset = 1220f;// 122 m behind center for Heavy mode Behemoths
     const float LaneSpacing = 220f;    // 22 m lateral spacing so vehicles never jam bumpers
     const float StandoffShort = 420f;  // Stop 42 m short of center so turrets fire cleanly without head-on collisions
-    const long WaitTicks = 360;        // ~12 s max wait for platoon realization
 
     sealed class PendingSide
     {
@@ -48,12 +47,27 @@ public sealed class Skirmish
         public required Vector3 Right;
         public required float Yaw;
         public required bool Heavy;
-        public required long ExpireTick;
+        public required long Since;   // 0.49.5: the tick he was sent for
         public int[]? DefenseMountIds;
+        public int GunId;   // 0.49.4: the battle's gun of this side (0: none)
     }
 
     readonly List<PendingSide> _pending = [];
     readonly List<int> _spawnedVehicleIds = [];
+
+    /// <summary>0.49.4: a gun of the battle and the platoon that keeps it manned; Due: when the next gunner gets there (-1: nobody is on the way).</summary>
+    sealed class GunPost
+    {
+        public required int Mount, Platoon;
+        public long Due = -1;
+    }
+    readonly List<GunPost> _posts = [];
+    readonly BattleWatch _watch = new();
+    const float RunSpeed = 70f;      // u/s: how long the next gunner needs to reach the gun
+    const float BusyReach = 40f;     // an enemy this near: he is in a fight and stays in it
+    const int PostEvery = 15, MostPosts = 32, MostVehicles = 256;
+    const int SaveTag1 = 0x314D4B53, SaveTag = 0x324D4B53;  // "SKM1" (0.49.4), "SKM2" (+ the squads still on the way)
+    const int MostPending = 32, MostDefense = 8;
 
     public int PendingCount => _pending.Count;
     public int VehicleCount => _spawnedVehicleIds.Count;
@@ -107,7 +121,7 @@ public sealed class Skirmish
                 Right = right,
                 Yaw = outYaw,
                 Heavy = false,
-                ExpireTick = world.Tick + WaitTicks,
+                Since = world.Tick,
                 DefenseMountIds = [.. mountIds],
             });
             note($"city defense: Holy Nation deployed 3 anti-Behemoth batteries + mechanized QRF (#{qrfId})!");
@@ -172,11 +186,14 @@ public sealed class Skirmish
         if (ucId < 0 && hnId < 0)
             return Fail("skirmish: PopulationSystem refused to spawn both platoons (try open ground)");
 
-        // Place one unmanned Foundry gun behind each flank — dismounted infantry will autonomously man them!
-        var ucGunAt = GroundAt(world, center - dir * GunOffset + right * 140f);
-        var hnGunAt = GroundAt(world, center + dir * GunOffset - right * 140f);
+        // One Foundry gun behind each flank, where it sees most of the field; its platoon mans it (0.49.4; before, nobody was told to)
+        var ucGunAt = GunSpot(world, center, -dir, right);
+        var hnGunAt = GunSpot(world, center, dir, -right);
         mounts.Command(world, new MountCommand("place", 0, ucGunAt, heading) { Kind = GunKind.Field, Tick = world.Tick }, note);
+        int ucGun = mounts.LastPlacedId;
         mounts.Command(world, new MountCommand("place", 0, hnGunAt, heading + MathF.PI) { Kind = GunKind.Flak, Tick = world.Tick }, note);
+        int hnGun = mounts.LastPlacedId;
+        if (hnGun == ucGun) hnGun = 0;   // refused (too many guns)
 
         // Heavy mode: also drop opposing UC Stobe vs. HN Crimson Rival Behemoths on Auto AI!
         if (cmd.Heavy)
@@ -198,7 +215,8 @@ public sealed class Skirmish
                 Right = right,
                 Yaw = heading,
                 Heavy = cmd.Heavy,
-                ExpireTick = world.Tick + WaitTicks,
+                Since = world.Tick,
+                GunId = ucGun,
             });
         }
         if (hnId >= 0)
@@ -212,7 +230,8 @@ public sealed class Skirmish
                 Right = right,
                 Yaw = heading + MathF.PI,
                 Heavy = cmd.Heavy,
-                ExpireTick = world.Tick + WaitTicks,
+                Since = world.Tick,
+                GunId = hnGun,
             });
         }
 
@@ -224,18 +243,41 @@ public sealed class Skirmish
         return msg;
     }
 
-    public void Step(World world, object? vehicleSystem, Mounts? mounts = null, Action<string>? note = null)
+    public void Step(World world, object? vehicleSystem, AirSystem air, Mounts mounts, Action<string>? note = null)
     {
+        StepPosts(world, air, mounts, note ?? (_ => { }));
+        if ((_posts.Count > 0 || _spawnedVehicleIds.Count > 0) && world.Tick % BattleWatch.Every == 0)
+        {
+            _watch.Guns(world, air, mounts, _posts.Select(p => p.Mount));
+            _watch.Vehicles(world, air, vehicleSystem, _spawnedVehicleIds);
+        }
         if (_pending.Count == 0) return;
 
         for (int i = _pending.Count - 1; i >= 0; i--)
         {
             var p = _pending[i];
             var platoon = world.Platoons.Find(p.PlatoonId);
-            if (platoon is null || world.Tick > p.ExpireTick)
+            string who = $"{(p.SideIndex == 0 ? "UC" : "HN")} platoon #{p.PlatoonId}";
+            if (platoon is null)
             {
+                Log.Line($"battle: {who} is gone from the world before it appeared: no vehicles and no gunner for this side");
+                Counters.Add("skirmish.squad_gone");
                 _pending.RemoveAt(i);
                 continue;
+            }
+            long waited = world.Tick - p.Since;
+            switch (SquadWait.At(waited))
+            {
+                case SquadWaitStep.GiveUp:
+                    Log.Line($"battle: gave up on {who} after {waited * world.TickSeconds:0} s ({WhyLate(platoon)}): no vehicles and no gunner for this side");
+                    (note ?? (_ => { }))($"skirmish: {who} never appeared; clear the battle and start it again");
+                    Counters.Add("skirmish.squad_gave_up");
+                    _pending.RemoveAt(i);
+                    continue;
+                case SquadWaitStep.Say:
+                    Log.Line($"battle: still waiting for {who}, {waited * world.TickSeconds:0} s ({WhyLate(platoon)})");
+                    Counters.Add("skirmish.squad_late");
+                    break;
             }
 
             if (platoon.State != PlatoonState.Loaded || platoon.SquadId < 0)
@@ -252,7 +294,7 @@ public sealed class Skirmish
 
             // If this platoon is a City Defense QRF, immediately seat Paladins onto the perimeter anti-Behemoth batteries!
             int manned = 0;
-            if (p.DefenseMountIds is { Length: > 0 } mids && mounts is not null)
+            if (p.DefenseMountIds is { Length: > 0 } mids)
             {
                 int take = Math.Min(mids.Length, crew.Count);
                 for (int m = 0; m < take; m++)
@@ -263,6 +305,18 @@ public sealed class Skirmish
                 }
             }
 
+            if (p.GunId > 0 && mounts.GunnerOf(p.GunId) is not null)
+            {
+                for (int c = crew.Count - 1; c >= 0 && mounts.GunnerOf(p.GunId) is { IsNone: true }; c--)   // from the back: the leader keeps leading
+                {
+                    if (!Free(world, air, crew[c])) continue;
+                    mounts.Command(world, new MountCommand("man", p.GunId, Gunner: crew[c]) { Tick = world.Tick }, note ?? (_ => { }));
+                    crew.RemoveAt(c);
+                    manned++;
+                }
+                if (_posts.Count < MostPosts) _posts.Add(new GunPost { Mount = p.GunId, Platoon = p.PlatoonId });
+            }
+
             int spawned = TryMountColumn(world, vehicleSystem, p, crew);
             string sideName = p.SideIndex == 0 ? "UC" : "HN";
             Log.Line($"skirmish: {sideName} platoon #{p.PlatoonId} realized -> {manned} gunners manned + {spawned} armed vehicles rolling in");
@@ -270,9 +324,20 @@ public sealed class Skirmish
         }
     }
 
+    /// <summary>What the game says of a squad that has not appeared.</summary>
+    static string WhyLate(Platoon p) =>
+        $"at {p.Position.X / 10:0}, {p.Position.Y / 10:0}: " + (
+            p.State == PlatoonState.Loaded ? "loaded, but nobody of it is there"
+            : p.State == PlatoonState.Activating ? "the game is making its people"
+            : p.AwaitsLeave ? "the game could not make its people and tries again only when the area has been left"
+            : p.DwellLeft < 2 ? "its area is ready, it is about to appear"
+            : "its area is not loaded yet: the walking map is not ready, or no player is near");
+
     public string Clear(World world, PopulationSystem? population, object? vehicleSystem)
     {
         _pending.Clear();
+        _posts.Clear();
+        _watch.Clear();
         int removedVehicles = TryRemoveVehicles(world, vehicleSystem, _spawnedVehicleIds);
         _spawnedVehicleIds.Clear();
 
@@ -305,8 +370,142 @@ public sealed class Skirmish
         {
             hasher.Add(_pending[i].PlatoonId);
             hasher.Add(_pending[i].SideIndex);
+            hasher.Add(_pending[i].Since);
         }
         hasher.Add(_spawnedVehicleIds.Count);
+        hasher.Add(_posts.Count);
+        foreach (var p in _posts) { hasher.Add(p.Mount); hasher.Add(p.Platoon); hasher.Add(p.Due); }
+    }
+
+    public void Write(BinaryWriter w)
+    {
+        w.Write(SaveTag);
+        w.Write(_posts.Count);
+        foreach (var p in _posts) { w.Write(p.Mount); w.Write(p.Platoon); w.Write(p.Due); }
+        int n = Math.Min(_spawnedVehicleIds.Count, MostVehicles);
+        w.Write(n);
+        for (int i = 0; i < n; i++) w.Write(_spawnedVehicleIds[i]);
+        n = Math.Min(_pending.Count, MostPending);
+        w.Write(n);
+        for (int i = 0; i < n; i++)
+        {
+            var p = _pending[i];
+            w.Write(p.PlatoonId); w.Write(p.SideIndex); w.Write(p.GunId); w.Write(p.Heavy); w.Write(p.Since); w.Write(p.Yaw);
+            foreach (var v in (Vector3[])[p.FlankPos, p.Center, p.Right]) { w.Write(v.X); w.Write(v.Y); w.Write(v.Z); }
+            var mids = p.DefenseMountIds ?? [];
+            int m = Math.Min(mids.Length, MostDefense);
+            w.Write(m);
+            for (int k = 0; k < m; k++) w.Write(mids[k]);
+        }
+    }
+
+    /// <summary>What went wrong, or null (a save without this section reads as no battle).</summary>
+    public string? Read(BinaryReader r)
+    {
+        _posts.Clear();
+        _spawnedVehicleIds.Clear();
+        _pending.Clear();
+        try
+        {
+            if (r.BaseStream.CanSeek && r.BaseStream.Position >= r.BaseStream.Length) return null;
+            int tag = r.ReadInt32();
+            if (tag != SaveTag && tag != SaveTag1) return "unknown section";
+            int n = r.ReadInt32();
+            if (n is < 0 or > MostPosts) return $"bad count {n}";
+            for (int i = 0; i < n; i++) _posts.Add(new GunPost { Mount = r.ReadInt32(), Platoon = r.ReadInt32(), Due = r.ReadInt64() });
+            n = r.ReadInt32();
+            if (n is < 0 or > MostVehicles) return $"bad count {n}";
+            for (int i = 0; i < n; i++) _spawnedVehicleIds.Add(r.ReadInt32());
+            if (tag == SaveTag1) return null;
+            n = r.ReadInt32();
+            if (n is < 0 or > MostPending) return $"bad count {n}";
+            for (int i = 0; i < n; i++)
+            {
+                int platoon = r.ReadInt32(), side = r.ReadInt32(), gun = r.ReadInt32();
+                bool heavy = r.ReadBoolean();
+                long since = r.ReadInt64();
+                float yaw = r.ReadSingle();
+                Vector3 V() => new(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+                Vector3 flank = V(), center = V(), right = V();
+                int m = r.ReadInt32();
+                if (m is < 0 or > MostDefense) return $"bad count {m}";
+                int[] mids = new int[m];
+                for (int k = 0; k < m; k++) mids[k] = r.ReadInt32();
+                if (!float.IsFinite(yaw) || !AirMath.Ok(flank) || !AirMath.Ok(center) || !AirMath.Ok(right)) return "bad place";
+                _pending.Add(new PendingSide
+                {
+                    PlatoonId = platoon, SideIndex = side, GunId = gun, Heavy = heavy, Since = since, Yaw = yaw,
+                    FlankPos = flank, Center = center, Right = right, DefenseMountIds = m > 0 ? mids : null,
+                });
+            }
+            return null;
+        }
+        catch (EndOfStreamException) { return "cut short"; }
+    }
+
+    /// <summary>0.49.4: a gun whose gunner is gone gets the nearest free one of its platoon, after the time the run takes.</summary>
+    void StepPosts(World world, AirSystem air, Mounts mounts, Action<string> note)
+    {
+        if (_posts.Count == 0 || world.Tick % PostEvery != 0) return;
+        for (int i = _posts.Count - 1; i >= 0; i--)
+        {
+            var post = _posts[i];
+            if (mounts.GunnerOf(post.Mount) is not { } gunner) { _posts.RemoveAt(i); continue; }   // the gun is gone
+            if (!gunner.IsNone) { post.Due = -1; continue; }
+            var next = NextGunner(world, air, post, mounts.PlaceOf(post.Mount), out float away);
+            if (next.IsNone) { post.Due = -1; continue; }
+            if (post.Due < 0)
+            {
+                post.Due = world.Tick + (long)(MathF.Max(3f, away / RunSpeed) / world.TickSeconds);
+                Log.Line($"battle: gun {post.Mount} lost its gunner; c:{next.Slot}.{next.Generation} is {away / 10:0} m away");
+                continue;
+            }
+            if (world.Tick < post.Due) continue;
+            post.Due = -1;
+            mounts.Command(world, new MountCommand("man", post.Mount, Gunner: next) { Tick = world.Tick }, note);
+            Counters.Add("skirmish.gunner_replaced");
+        }
+    }
+
+    static CharacterId NextGunner(World world, AirSystem air, GunPost post, Vector3 at, out float away)
+    {
+        away = float.MaxValue;
+        var best = CharacterId.None;
+        if (world.Platoons.Find(post.Platoon) is not { State: PlatoonState.Loaded, SquadId: >= 0 } platoon || world.Squads.Find(platoon.SquadId) is not { } squad) return best;
+        foreach (var id in CollectSquadMembers(world, squad))
+        {
+            if (!Free(world, air, id) || !world.Characters.TryResolveNext(id, out int s)) continue;
+            float d = Vector3.Distance(world.Characters.Next[s].Position, at);
+            if (d < away) (best, away) = (id, d);
+        }
+        return best;
+    }
+
+    /// <summary>Able, on foot, held by nothing, and with no enemy at arm's length.</summary>
+    static bool Free(World world, AirSystem air, CharacterId id)
+    {
+        var table = world.Characters;
+        if (!table.TryResolveNext(id, out int slot) || table.Cold(slot) is not { Medical: { Dead: false, Incapacitated: false }, Riding: null, ModHold: null } cold) return false;
+        return !Mounts.EnemyInMelee(world, table.Next[slot].Position, cold.Faction, air, BusyReach);
+    }
+
+    /// <summary>0.49.4: of a few places behind a flank (<paramref name="back"/>: away from the middle), the one from which most of the field is in sight.</summary>
+    static Vector3 GunSpot(World world, Vector3 center, Vector3 back, Vector3 side)
+    {
+        var walk = world.Walkability;
+        Vector3[] field = [center, center + back * 500f, center - back * 300f, center + side * 250f, center - side * 250f];
+        for (int i = 0; i < field.Length; i++) field[i] = GroundAt(world, field[i]) + new Vector3(0f, AirSystem.Chest, 0f);
+        var best = GroundAt(world, center + back * GunOffset + side * 140f);
+        int most = -1;
+        foreach (float depth in (float[])[GunOffset, GunOffset + 90f])
+            foreach (float across in (float[])[140f, 320f, 440f])
+            {
+                var at = GroundAt(world, center + back * depth + side * across);
+                int seen = field.Count(p => FlakGround.Clear(at + new Vector3(0f, Mounts.Muzzle, 0f), p, walk.GroundHeight));
+                if (seen > most) (best, most) = (at, seen);
+            }
+        Log.Line($"battle: gun placed where it sees {most} of {field.Length} points of the field");
+        return best;
     }
 
     static string PickTemplate(PopulationData data, string primary, string fallback)

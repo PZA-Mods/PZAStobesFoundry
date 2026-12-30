@@ -85,7 +85,7 @@ public sealed class FractureStructures
                 }
             }
         }
-        catch { }
+        catch (Exception ex) { Log.Line("fracture: failed to read blast_cache/manifest.json (" + ex.GetType().Name + ": " + ex.Message + ")"); }
     }
 
     static string NormKey(string s)

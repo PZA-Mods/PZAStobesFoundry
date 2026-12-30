@@ -34,6 +34,7 @@ public static class Shockwave
         13 => new(120f, 0.35f, 0.55f, 1.6f, 160f, 0.003f),   // 0.14.1: a field shell (was kind 6's 45 m wave; user: "the explosions look huge")
         14 => new(200f, 0.5f, 0.75f, 2.4f, 260f, 0.006f),    // 0.14.1: a howitzer shell
         9 => new(900f, 1.3f, 0.6f, 2.6f, 700f, 0.016f),     // a big IED or mine: 90 m of wave, a long flash, a hard jolt
+        AirBombs.Fx => new(1500f, 1.5f, 0.7f, 3.4f, 1100f, 0.024f),   // an aircraft's bomb: seen and felt from where it was dropped
         11 => new(240f, 0.75f, 0.55f, 1.8f, 260f, 0.011f),  // Slice A building collapse: warm dust flash, shockwave, seismic jolt
         16 => new(4800f, 3.6f, 2.2f, 6.5f, 3200f, 0.032f),  // 0.17.25: ballistic missile: 480 m pressure dome over 3.6 s, blinding flash, seismic jolt
         18 => new(3200f, 2.4f, 1.8f, 5.2f, 2600f, 0.026f),  // 0.17.28: intercepted ballistic missile sky airburst: 320 m shock dome & flash

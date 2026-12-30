@@ -15,12 +15,17 @@ public static class BlastSound
     /// <summary>0.17.3: a ballistic missile is heard this many times farther (near within 450 m, silent past 9 km).</summary>
     public const float MissileReach = 10f;
 
+    /// <summary>An aircraft's bomb: its boom, not the far rumble, up to where it is dropped from (middle to 480 m, silent past 2.7 km).</summary>
+    public const float BombReach = 3f;
+
+    static float Reach(byte fx) => fx switch { 16 => MissileReach, 18 => MissileReach * 0.75f, 9 => BigReach, AirBombs.Fx => BombReach, _ => 1f };
+
     static readonly string[] Near = ["sounds/blast_near_debris.wav", "sounds/blast_near_loud.wav"];
     static readonly string[] Mid = ["sounds/blast_mid_massive.wav", "sounds/blast_mid_fx.wav"];
     static readonly string[] Far = ["sounds/blast_far_rumble.wav", "sounds/blast_far_thump.wav"];
 
     /// <summary>Whether this blast kind takes the distance sounds (rocket 1, shell/IED 6, big IED 9, field 13, howitzer 14, missile 16, sky airburst 18).</summary>
-    public static bool Takes(byte fx) => fx is 1 or 6 or 9 or 13 or 14 or 16 or 18;
+    public static bool Takes(byte fx) => fx is 1 or 6 or 9 or 13 or 14 or 16 or 18 or AirBombs.Fx;
 
     /// <summary>
     /// What the listener at <paramref name="metres"/> from blast <paramref name="seq"/> of kind <paramref name="fx"/> hears; null: nothing (too far,
@@ -29,7 +34,7 @@ public static class BlastSound
     public static BlastHeard? Pick(byte fx, float metres, long seq)
     {
         if (!Takes(fx) || !float.IsFinite(metres) || metres < 0) return null;
-        float reach = fx == 16 ? MissileReach : fx == 18 ? MissileReach * 0.75f : fx == 9 ? BigReach : 1f, near = NearEdge * reach, far = FarEdge * reach, silent = Silent * reach;
+        float reach = Reach(fx), near = NearEdge * reach, far = FarEdge * reach, silent = Silent * reach;
         if (metres >= silent) return null;
         int take = (int)(((seq % 2) + 2) % 2);
         float delay = metres / SpeedOfSound;
@@ -50,7 +55,7 @@ public static class BlastSound
     public static BlastHeard[] Layers(byte fx, float metres, long seq)
     {
         if (!Takes(fx) || !float.IsFinite(metres) || metres < 0) return [];
-        float reach = fx == 16 ? MissileReach : fx == 18 ? MissileReach * 0.75f : fx == 9 ? BigReach : 1f, near = NearEdge * reach, far = FarEdge * reach, silent = Silent * reach;
+        float reach = Reach(fx), near = NearEdge * reach, far = FarEdge * reach, silent = Silent * reach;
         if (metres >= silent) return [];
         int take = (int)(((seq % 2) + 2) % 2);
         float delay = metres / SpeedOfSound;

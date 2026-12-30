@@ -19,8 +19,12 @@ static class Walls
     static readonly List<Vector3> s_tris = [];
 
     /// <summary>The fraction of <paramref name="seg"/> from <paramref name="from"/> where it first meets a building's collision, -1 for none.</summary>
-    public static float Hit(World world, Vector3 from, Vector3 seg)
+    public static float Hit(World world, Vector3 from, Vector3 seg) => Hit(world, from, seg, out _);
+
+    /// <summary>As above; <paramref name="unread"/>: some of the collision along it is still being read, so "no wall" is not certain.</summary>
+    public static float Hit(World world, Vector3 from, Vector3 seg, out bool unread)
     {
+        unread = false;
         if (!AirMath.Ok(from) || !AirMath.Ok(seg)) return -1f;
         float length = seg.Length();
         if (!(length > 1e-3f) || length > MaxLength || world.SystemOf<CombatSystem>()?.Buildings is not { } env) return -1f;
@@ -32,7 +36,7 @@ static class Walls
             s_tris.Clear();
             try
             {
-                if (!env.Buildings(Vector3.Min(a, b) - Vector3.One, Vector3.Max(a, b) + Vector3.One, s_tris)) Counters.Add("walls.reading");
+                if (!env.Buildings(Vector3.Min(a, b) - Vector3.One, Vector3.Max(a, b) + Vector3.One, s_tris)) { unread = true; Counters.Add("walls.reading"); }
             }
             catch (Exception e)
             {

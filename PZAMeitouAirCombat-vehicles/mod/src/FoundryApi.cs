@@ -19,8 +19,68 @@ namespace PZA.AirCombat.Meitou;
 
 public static class FoundryApi
 {
-    /// <summary>The contract version (10: the IEDs on command; 9: Behemoth mounted weapons radial & crosshair fire; 8: CarbineFireRay; 4: Scrap Carbine; 3: OnSpot; 2: Aiming).</summary>
-    public const int Version = 10;
+    /// <summary>The contract version (13: where the Behemoths are; 12: CarbineRides; 11: air strikes; 10: the IEDs on command; 9: Behemoth mounted weapons radial & crosshair fire; 8: CarbineFireRay; 4: Scrap Carbine; 3: OnSpot; 2: Aiming).</summary>
+    public const int Version = 13;
+
+    #region Version 13: where the Behemoths are (2026-12-28, for NarkOS' maps; also under the old name AirCombatApi, version 10)
+
+    /// <summary>Version 13: how many Behemoths (Stobe and the like) are in the world now, for <see cref="TryGetBehemoth"/>. 0 before the first tick.</summary>
+    public static int BehemothCount => Latest?.Behemoths.Length ?? 0;
+
+    /// <summary>Version 13: the Behemoth at <paramref name="index"/> (0 to BehemothCount - 1). <paramref name="id"/> stays his own, the index may change from
+    /// tick to tick. <paramref name="pos"/> is the ground under him, <paramref name="altitude"/> how high over it he flies (units, 0 on foot),
+    /// <paramref name="scale"/> his size (1 is about 9.9 m tall), <paramref name="gaitPhase"/> how far in his stride he is, <paramref name="laserEnd"/>
+    /// where his chest laser ends (zero unless <paramref name="laserActive"/>), <paramref name="team"/> his side in a duel. Reading only. False (and
+    /// zeros): there is none at that index.</summary>
+    public static bool TryGetBehemoth(int index, out int id, out Vector3 pos, out float yaw, out float scale, out float gaitPhase, out float altitude,
+        out bool laserActive, out Vector3 laserEnd, out byte team)
+    {
+        (id, pos, yaw, scale, gaitPhase, altitude, laserActive, laserEnd, team) = (0, default, 0f, 0f, 0f, 0f, false, default, 0);
+        if (Latest is not { } v || (uint)index >= (uint)v.Behemoths.Length) return false;
+        var b = v.Behemoths[index];
+        if (!AirMath.Ok(b.Pos)) return false;
+        bool laser = b.LaserActive && AirMath.Ok(b.LaserEnd);
+        (id, pos, yaw, scale, gaitPhase, altitude, laserActive, laserEnd, team) = (b.Id, b.Pos, b.Yaw, b.Scale, b.GaitPhase, b.Altitude, laser, laser ? b.LaserEnd : default, b.Team);
+        return true;
+    }
+
+    #endregion
+
+    #region Version 11: air strikes called from a vehicle (2026-12-27)
+
+    static readonly ConcurrentQueue<PlaneCommand> s_strikes = new();
+
+    /// <summary>Version 11: calls an air strike. <paramref name="caller"/> is one of the player's characters sitting in a VehicleFramework vehicle, <paramref name="kind"/> 0 guns,
+    /// 1 rockets, 2 bombs, <paramref name="spot"/> the place on the ground, at most 2 km away. False when it cannot be called now (StrikeState says how long to wait). The craft flies
+    /// itself, never fires with the player's people near the spot, and leaves; what goes wrong later is said on the screen.</summary>
+    public static bool CallStrike(CharacterId caller, int kind, Vector3 spot)
+    {
+        if (NetLink.Joined || !AirSettings.Now.Planes || Latest is not { Enabled: true } v || kind is < 0 or > 2 || !AirMath.Ok(spot) || v.StrikeWait > 0 || !v.Riders.Contains(caller) || s_strikes.Count >= 4) return false;
+        s_strikes.Enqueue(new PlaneCommand("strike", 0, caller) { Tick = 0, Aim = spot, Kind = kind });
+        Counters.Add("api.strike");
+        return true;
+    }
+
+    /// <summary>Version 11: <paramref name="ready"/>: the seconds until the next strike can be called (0: now); <paramref name="flying"/>: how many are in the air. False: strikes are off here.</summary>
+    public static bool StrikeState(out float ready, out int flying)
+    {
+        (ready, flying) = (0f, 0);
+        if (NetLink.Joined || !AirSettings.Now.Planes || Latest is not { Enabled: true } v) return false;
+        (ready, flying) = (v.StrikeWait, v.Planes.Count(p => p.Strike));
+        return true;
+    }
+
+    /// <summary>Version 11: sends every strike in the air home. False: there is none.</summary>
+    public static bool RecallStrikes()
+    {
+        if (!StrikeState(out _, out int flying) || flying == 0) return false;
+        s_strikes.Enqueue(new PlaneCommand("recall") { Tick = 0 });
+        return true;
+    }
+
+    internal static bool TakeStrike(out PlaneCommand ask) => s_strikes.TryDequeue(out ask!);
+
+    #endregion
 
     #region Version 10: the player's IEDs on command (2026-12-24, for WASD & Controller Support's vehicle dial)
 
@@ -258,6 +318,10 @@ public static class FoundryApi
         return true;
     }
 
+    /// <summary>Version 12 (2026-12-27): <paramref name="id"/> has Scrap Pistols out while riding a board or sitting in a vehicle: the 60 degree cone
+    /// in front does not hold then and the shooter is never turned. Send every press; one no arm reaches (further back than 110 degrees) is refused here.</summary>
+    public static bool CarbineRides(CharacterId id) => CarbineOf(id) is { Held: true, Rides: true };
+
     static CarbineView? CarbineOf(CharacterId id)
     {
         if (Latest is not { } v) return null;
@@ -294,6 +358,16 @@ public static class FoundryApi
     public static bool VestWorn(CharacterId wearer) => Latest?.Charges.Any(c => c.Vest && c.Wearer == wearer) == true;
 
     internal static bool TakeVestAsk(out CharacterId wearer) => s_vest.TryDequeue(out wearer);
+
+    internal static void ClearQueues()
+    {
+        while (s_asks.TryDequeue(out _)) { }
+        while (s_carbine.TryDequeue(out _)) { }
+        while (s_vest.TryDequeue(out _)) { }
+        while (s_behemoth.TryDequeue(out _)) { }
+        while (s_strikes.TryDequeue(out _)) { }
+        TakeDetonateAll();
+    }
 
     #region Behemoth / Stobe Mounted Weapons (version 9, 0.17.43)
 

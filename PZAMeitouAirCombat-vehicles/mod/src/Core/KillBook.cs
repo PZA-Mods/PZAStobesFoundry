@@ -9,7 +9,7 @@ namespace PZA.AirCombat.Meitou;
 
 public enum KillCause : byte
 {
-    Flak, FieldGun, Howitzer, Siege, Rockets, Missiles, Drones, Carbine, Ieds, Mines, GasFire, Stobe, Eye, OtherFoundry,
+    Flak, FieldGun, Howitzer, Siege, Rockets, Missiles, Drones, Carbine, Ieds, Mines, GasFire, Stobe, Eye, OtherFoundry, Radiation,
     Melee, Bolts, Wounds, Captives, FarAway,
 }
 
@@ -19,10 +19,12 @@ public enum KillSide : byte { Combatant, NonCombatant, Animal }
 /// <summary>Where the game says a death came from (its DeathSite, by number: 0 none named, 1 melee, 2 bolt, 3 execution, 4 butchered, 5 eaten, 6 rack, 7 off screen).</summary>
 public sealed class KillBook
 {
-    public const int Causes = 19, Sides = 3, Foundry = (int)KillCause.Melee;
+    public const int Causes = 20, Sides = 3, Foundry = (int)KillCause.Melee;
     /// <summary>How long after a Foundry wound a death with no other cause is still that weapon's (ticks: ten minutes at normal speed).</summary>
     public const long Window = 18000;
     public const int MaxMarks = 4096;
+    /// <summary>Saved before 0.33.0: 19 causes, without Radiation.</summary>
+    const int OldCauses = 19;
     const byte Version = 1;
 
     readonly long[] _counts = new long[Causes * Sides];
@@ -111,8 +113,9 @@ public sealed class KillBook
         {
             if (r.BaseStream.CanSeek && r.BaseStream.Position >= r.BaseStream.Length) return null;   // saved before 0.30.0
             byte version = r.ReadByte(), causes = r.ReadByte();
-            if (version != Version || causes != Causes) return $"unknown version {version} ({causes} causes)";
-            for (int i = 0; i < _counts.Length; i++) _counts[i] = Math.Max(0, r.ReadInt64());
+            if (version != Version || causes is not (Causes or OldCauses)) return $"unknown version {version} ({causes} causes)";
+            for (int c = 0; c < causes; c++)
+                for (int s = 0; s < Sides; s++) _counts[(causes == OldCauses && c >= (int)KillCause.Radiation ? c + 1 : c) * Sides + s] = Math.Max(0, r.ReadInt64());
             return null;
         }
         catch (EndOfStreamException) { return "cut short"; }

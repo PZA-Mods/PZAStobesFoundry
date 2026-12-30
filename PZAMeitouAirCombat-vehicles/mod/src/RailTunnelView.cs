@@ -20,9 +20,7 @@ public static class RailTunnelView
     static readonly TerrainEditLayer SurfaceLayer = new();
     static readonly FieldInfo? EditsField = AccessTools.Field(typeof(TerrainHeightmap), "<Edits>k__BackingField");
     static readonly FieldInfo? StreamerMapField = AccessTools.Field(typeof(TerrainStreamer), "_map");
-    static readonly FieldInfo? TerrainHostField = AccessTools.Field(typeof(ModTerrain), "_host");
 
-    static ModContext? _ctx;
     static volatile InteriorVolume[] _masks = [];
     static volatile bool _hasTunnels;
     static long _lastSig;
@@ -31,7 +29,6 @@ public static class RailTunnelView
 
     public static void Install(ModContext context)
     {
-        _ctx = context;
         try
         {
             var follow = AccessTools.Method(typeof(TerrainStreamer), "FollowPatches");
@@ -87,15 +84,29 @@ public static class RailTunnelView
         _masks = [.. list];
     }
 
+    static readonly FieldInfo? StreamerTerrainField = AccessTools.Field(typeof(TerrainStreamer), "_terrain");
+    static TerrainStreamer? _streamer;
+
+    /// <summary>The height the game DRAWS at a point (test runs: `air testrail`), or null outside its fine window.</summary>
+    public static float? DrawnHeight(float x, float z) =>
+        _streamer is { } s && StreamerTerrainField?.GetValue(s) is TerrainRenderer t && t.Fine.TryHeightAt(x, z, out float h) ? h : null;
+
     static void SwapSurfaceLayer(TerrainStreamer __instance)
     {
-        if (!_hasTunnels || _ctx is null || EditsField is null || StreamerMapField is null) return;
+        _streamer = __instance;
+        if (EditsField is null || StreamerMapField is null) return;
         try
         {
             if (StreamerMapField.GetValue(__instance) is not TerrainHeightmap map) return;
-            var host = TerrainHostField?.GetValue(_ctx.Terrain);
-            var gameLayer = host?.GetType().GetProperty("Edits", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(host) as TerrainEditLayer;
-            if (gameLayer is not null && (!ReferenceEquals(gameLayer.Current, _seenPatches) || !ReferenceEquals(gameLayer.Maps, _seenMaps)))
+            // 0.32.0: the game's own layer by its public name. It was looked up as a property the game no longer has, came back empty, and a line with a
+            // tunnel in it was drawn with none of its cuts: the track sank into the hill while the ground people walk on was right
+            var gameLayer = TerrainEditLayer.Shared;
+            if (!_hasTunnels)
+            {
+                if (ReferenceEquals(map.Edits, SurfaceLayer)) EditsField.SetValue(map, gameLayer);   // the last tunnel is gone: the game's layer again
+                return;
+            }
+            if (!ReferenceEquals(gameLayer.Current, _seenPatches) || !ReferenceEquals(gameLayer.Maps, _seenMaps))
             {
                 _seenPatches = gameLayer.Current;
                 _seenMaps = gameLayer.Maps;
@@ -111,8 +122,15 @@ public static class RailTunnelView
             if (!ReferenceEquals(map.Edits, SurfaceLayer))
                 EditsField.SetValue(map, SurfaceLayer);
         }
-        catch { }
+        catch (Exception e)
+        {
+            if (_warned) return;
+            _warned = true;
+            Log.Line($"raillines: the drawn ground does not follow the track's cuts ({e.Message})");
+        }
     }
+
+    static bool _warned;
 
     static void AddPortalMasks(Vector3 eye, float range, List<InteriorVolume> into)
     {

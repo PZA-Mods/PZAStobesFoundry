@@ -52,6 +52,9 @@ public static class Log
     public static Action<string> Sink = _ => { };
     static long s_lastReport = Stopwatch.GetTimestamp();
     static long s_lastException;
+    /// <summary>0.49.4: the first throws at a place are logged with the way there (method, file line or IL offset; never a folder).</summary>
+    const int WithStack = 3, StackFrames = 8;
+    static readonly Dictionary<string, int> s_stacks = new(StringComparer.Ordinal);
 
     public static void Line(string text) => Sink("Stobe's Foundry: " + text);
 
@@ -78,13 +81,31 @@ public static class Log
         if (Counters.Changes() is { } changes) Line(changes);
     }
 
+    static string Way(Exception e)
+    {
+        var frames = new StackTrace(e, true).GetFrames().Take(StackFrames).Select(f =>
+        {
+            var m = f.GetMethod();
+            string line = f.GetFileLineNumber() > 0 ? $"{System.IO.Path.GetFileName(f.GetFileName())}:{f.GetFileLineNumber()}" : $"IL {f.GetILOffset():x}";
+            return $"{m?.DeclaringType?.Name}.{m?.Name} ({line})";
+        });
+        return " at " + string.Join(" < ", frames);
+    }
+
     /// <summary>A throw from a patch: counted always, logged at most once a second.</summary>
     public static void Exception(string where, Exception e)
     {
         Counters.Add("error." + where);
         long now = Stopwatch.GetTimestamp();
-        if (Stopwatch.GetElapsedTime(s_lastException, now).TotalSeconds < 1) return;
+        bool way;
+        lock (s_stacks)
+        {
+            int n = s_stacks.GetValueOrDefault(where);
+            way = n < WithStack;
+            if (way) s_stacks[where] = n + 1;
+        }
+        if (!way && Stopwatch.GetElapsedTime(s_lastException, now).TotalSeconds < 1) return;
         s_lastException = now;
-        Line("error in " + where + ": " + e.GetType().Name + ": " + e.Message);
+        Line("error in " + where + ": " + e.GetType().Name + ": " + e.Message + (way ? Way(e) : ""));
     }
 }

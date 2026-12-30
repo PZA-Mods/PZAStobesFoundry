@@ -17,6 +17,10 @@ public static class DroneShader
     public static volatile int Polarity;
     /// <summary>The CRT/FLIR look on (false: plain EO picture with the reticle only).</summary>
     public static volatile bool Crt = true;
+    /// <summary>Targeting pod LaserBus symbology: TrackMode (0 ATRK, 1 PTRK, 2 COAST), Lasing, Occluded, and drone azimuth bearing (rad).</summary>
+    public static volatile int TrackMode;
+    public static volatile bool Lasing = true, Occluded;
+    public static volatile float OrbitBearing;
 
     public static string Fragment() => """
         #version 330 core
@@ -25,6 +29,7 @@ public static class DroneShader
         uniform sampler2D uImage;
         uniform vec4 uDrone;   // x polarity (0 WHOT, 1 BHOT, 2 EO), y mode (0 laser, 1 lock, 2 steer), z clock (s), w zoom (1..6)
         uniform vec2 uAspect;  // x width / height, y 1: FLIR/CRT look (0: plain EO)
+        uniform vec4 uTrack;   // x trackMode (0 ATRK, 1 PTRK, 2 COAST), y lasing (0/1), z occluded (0/1), w orbitBearing (rad)
 
         float hash12(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 
@@ -56,22 +61,34 @@ public static class DroneShader
                 col *= smoothstep(1.25, 0.45, length(c * vec2(uAspect.x * 0.65, 1.0)) * 1.15);
             }
 
-            // Military targeting pod reticle (centre pip, gapped cross, range ticks, corner brackets)
+            // LITENING / Reaper targeting pod reticle: centre pip, gapped cross, range ticks, dynamic ATRK/PTRK/COAST track gate, orbit compass tick
             vec3 tint = uDrone.y < 0.5 ? vec3(1.0, 0.32, 0.25) : uDrone.y < 1.5 ? vec3(1.0, 0.82, 0.25) : vec3(0.35, 0.95, 1.0);
+            if (uTrack.z > 0.5) tint = vec3(1.0, 0.52, 0.15);   // amber warning when laser LOS is occluded
+            else if (uTrack.x > 0.5 && uTrack.x < 1.5) tint = vec3(0.35, 1.0, 0.55);   // crisp green PTRK lock
             vec2 p = c * vec2(uAspect.x, 1.0);
             vec2 ap = abs(p);
             float lw = 0.0014;
-            float pip = length(p) < 0.0026 ? 1.0 : 0.0;
+            float pulse = 0.5 + 0.5 * sin(uDrone.z * 11.0);
+            float pip = length(p) < (uTrack.y > 0.5 ? 0.0030 : 0.0020) ? (uTrack.y > 0.5 ? (0.65 + 0.35 * pulse) : 0.55) : 0.0;
             float cross = (ap.y < lw && ap.x > 0.014 && ap.x < 0.075) || (ap.x < lw && ap.y > 0.014 && ap.y < 0.075) ? 1.0 : 0.0;
             // Subtle range tick marks along the crosshairs
             float ticks = ((abs(ap.x - 0.035) < lw || abs(ap.x - 0.055) < lw) && ap.y < 0.006)
                        || ((abs(ap.y - 0.035) < lw || abs(ap.y - 0.055) < lw) && ap.x < 0.006) ? 0.7 : 0.0;
+            // Dynamic inner track gate: tight solid corners in PTRK, dashed/blinking in COAST, subtle wide corners in ATRK
+            float gs = uTrack.x > 0.5 ? (uTrack.x < 1.5 ? 0.024 : 0.032) : 0.044;
+            float gl = uTrack.x > 0.5 ? 0.010 : 0.008;
+            float gateRaw = ((abs(ap.x - gs) < lw && ap.y > gs - gl && ap.y < gs)
+                          || (abs(ap.y - gs) < lw && ap.x > gs - gl && ap.x < gs)) ? 1.0 : 0.0;
+            float gate = uTrack.x > 1.5 ? gateRaw * step(0.4, pulse) : (uTrack.x > 0.5 ? gateRaw : gateRaw * 0.45);
             // Outer framing brackets (tighten subtly with zoom)
             float bx = mix(0.16, 0.11, clamp((uDrone.w - 1.0) / 5.0, 0.0, 1.0));
             float by = bx * 0.72;
             float br = ((abs(ap.x - bx) < lw && ap.y > by - 0.032 && ap.y < by)
                      || (abs(ap.y - by) < lw && ap.x > bx - 0.032 && ap.x < bx)) ? 1.0 : 0.0;
-            float ret = max(max(pip, cross), max(ticks, br));
+            // Top azimuth compass caret showing drone orbit bearing around target
+            float bearingX = clamp(sin(uTrack.w) * bx * 0.85, -bx * 0.85, bx * 0.85);
+            float caret = (abs(p.x - bearingX) < 0.0022 && p.y > -by - 0.012 && p.y < -by + 0.002) ? 0.9 : 0.0;
+            float ret = max(max(pip, cross), max(max(ticks, br), max(gate, caret)));
             col = mix(col, tint, ret * 0.92);
             fragColour = vec4(col, 1.0);
         }
@@ -90,6 +107,7 @@ public static class DroneShader
         if (!On || !f.HasScene) { f.Skip = true; return; }
         f.Set("uDrone", new Vector4(Polarity, Mode, Clock, Zoom));
         f.Set("uAspect", new Vector2(f.Aspect, Crt ? 1f : 0f));
+        f.Set("uTrack", new Vector4(TrackMode, Lasing ? 1f : 0f, Occluded ? 1f : 0f, OrbitBearing));
         Counters.Add("draw.drone_feed_frames");
     }
 }

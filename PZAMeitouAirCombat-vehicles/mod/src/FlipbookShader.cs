@@ -185,10 +185,11 @@ public static class FlipbookShader
                     t1 = min(t1, (-B + q) / (2.0 * A));
                 }
                 float du = dot(ray, u), cu = dot(c, u);
-                if (abs(du) < 1.0e-5) { if (-cu < 0.0 || -cu > p.x) return; }
+                float low = gas ? 0.0 : p.x;   // 0.33.0: dust fills the hollows too, as far below the impact as it stands above it
+                if (abs(du) < 1.0e-5) { if (-cu < -low || -cu > p.x) return; }
                 else
                 {
-                    float s0 = (cu) / du, s1 = (cu + p.x) / du;
+                    float s0 = (cu - low) / du, s1 = (cu + p.x) / du;
                     t0 = max(t0, min(s0, s1));
                     t1 = min(t1, max(s0, s1));
                 }
@@ -206,6 +207,7 @@ public static class FlipbookShader
                     vec3 pt = ray * t - c;
                     float hVal = dot(pt, u);
                     float hFrac = hVal * invH;
+                    if (!gas && hFrac < 0.0 && hFrac >= -1.0) hFrac = 0.0;
                     float rFrac = length(pt - u * hVal) * invR;
                     if (hFrac < 0.0 || hFrac > 1.0 || rFrac > 1.0) continue;
 

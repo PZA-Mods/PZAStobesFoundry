@@ -1,4 +1,4 @@
-PZAStobesFoundry.Meitou 0.17.42 source (GPLv3 or later), by PZA. Each folder is one repository at the commit named in SOURCE.txt.
+PZAStobesFoundry.Meitou 0.49.5 source (GPLv3 or later), by PZA. Each folder is one repository at the commit named in SOURCE.txt.
 Build: install the .NET SDK, unpack a Meitou release, then in PowerShell:
   .\PZAMeitouAirCombat-vehicles\mod\build.ps1 -MeitouDir <the unpacked Meitou folder>
 It stages mod\out\PZAStobesFoundry\. (-Check needs the developer's offline checker, not part of this source.)
