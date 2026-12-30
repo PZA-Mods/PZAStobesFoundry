@@ -60,6 +60,7 @@ public static class Translations
         ["Hold Alt: cursor", "Держать Alt: курсор", "按住 Alt：光标", "Alt長押し：カーソル"],
         ["Esc: get out", "Esc: выйти", "Esc：下机", "Esc：降りる"],
         ["Esc: leave this view", "Esc: выйти из этого вида", "Esc：退出此视角", "Esc：この視点を閉じる"],
+        ["Shift + Enter: bail out", "Shift + Enter: покинуть машину", "Shift + Enter：跳伞撤离", "Shift + Enter：脱出"],
         ["Shift + B, or select the pilot: back into the cockpit", "Shift + B или выберите пилота: назад в кабину", "Shift + B 或选中飞行员：回到驾驶舱", "Shift + B、またはパイロットを選択：操縦席へ戻る"],
         // 2026-12-26: the panel's bar, sizes and Stobe's short orders
         ["Click to open (Shift + B). Drag to move", "Щёлкните, чтобы открыть (Shift + B). Тяните, чтобы передвинуть", "点击打开（Shift + B）。拖动可移动", "クリックで開く（Shift + B）。ドラッグで移動"],

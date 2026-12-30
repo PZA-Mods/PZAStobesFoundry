@@ -1560,7 +1560,9 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
         if (!AirMath.Ok(at) || !(radius > 0) || !AirMath.Ok(damage)) return;
         Fx(at, fx);
         _fracture.Blast(world, at, radius, damage, Fx);
-        if (fx is not (PZA.AirCombat.Meitou.Behemoths.SlamFx or PZA.AirCombat.Meitou.Behemoths.PalmFx)) _terrain.CarveCrater(world, at, radius, damage);   // 0.20.0: a blade in the ground digs no crater
+        // 0.49.6: ground craters are carved by TerrainCarver (AirFrame) from _craters, which checks Craters.RadiusFor(fx), ground proximity,
+        // AirSettings.Craters and building protectors. Calling _terrain.CarveCrater here carved under every flak burst (even mid-air) and sent
+        // SetTerrainPatch 3x/s, making Meitou's FoliageRenderer drop the zone's foliage on every shot.
         Counters.Add("blast");
         var table = world.Characters;
         var combat = world.SystemOf<global::Meitou.Simulation.Combat.CombatSystem>();
@@ -1934,8 +1936,16 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
         {
             if (!table.Next[s].Alive || table.Cold(s) is not { Medical.Dead: false } who || !AirMath.Ok(table.Next[s].Position) || _planes.Pilots(table.IdOf(s))) continue;
             var v = table.Next[s].Velocity;
+            float top = GroundFire.High, radius = GroundFire.Ball;
+            if (who.Race is { } race)
+            {
+                float k = who.Medical.ScaleK;
+                top = MathF.Max(top, race.HullY * k);
+                radius = MathF.Max(radius, 0.5f * MathF.Max(race.HullX, race.HullZ) * k);
+            }
+            bool animal = global::Meitou.Simulation.Factions.SquadRegistry.IsAnimal(who) && !who.IsPlayer;
             _walkers.Add(new Walker(s, table.Next[s].Position, AirMath.Ok(v) ? v : Vector3.Zero, who.Faction,
-                who.Medical.Incapacitated || who.InSomething != global::Meitou.Simulation.Locks.HeldState.None));
+                who.Medical.Incapacitated || who.InSomething != global::Meitou.Simulation.Locks.HeldState.None, top, radius, animal));
         }
         return _walkers;
     }

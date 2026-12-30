@@ -3299,7 +3299,7 @@ public sealed class AirFrame(ModContext context)
         if (clicks > 0f && _counterStream is null && Voices() < MaxVoices)
         {
             var synth = new Synth(SynthKind.Geiger, 0x9e3779b9u);
-            if (context.Streams.Play(synth, Synth.Rate, _audioEar, -8f, 900f) is { } s)
+            if (context.Streams.Play(synth, Synth.Rate, _audioEar, -18f, 900f) is { } s)
             {
                 (_counter, _counterStream) = (synth, s);
                 Counters.Add("sound.counter");

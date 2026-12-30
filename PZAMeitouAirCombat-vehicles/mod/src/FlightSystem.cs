@@ -245,8 +245,17 @@ public sealed partial class Planes
             case "board": Board(world, Find(c.Plane), c.Pilot, note); break;
             case "resupply" when Find(c.Plane) is { } p: Resupply(p, note); break;
             case "leave" when Find(c.Plane) is { } p:
-                if (!c.Force && (p.Flying || p.S.V > 2)) { Counters.Add("plane.refused.leave"); note($"plane {p.Id}: land and stop first"); }
+                if (!c.Force && (p.Flying || p.S.V > 5)) { Counters.Add("plane.refused.leave"); note($"plane {p.Id}: land and stop first (or Shift + Enter to bail out)"); }
                 else Remove(world, p, note);
+                break;
+            case "bail" when Find(c.Plane) is { } p:
+                if (!p.Flying && p.S.V < 5) Remove(world, p, note);
+                else
+                {
+                    Release(world, p, note);
+                    Counters.Add("plane.bailed");
+                    note($"plane {p.Id}: crew bailed out at {p.At.Y / U:0} m, {p.S.V * 3.6:0} km/h");
+                }
                 break;
             case "remove" when Find(c.Plane == 0 && _planes.Count > 0 ? _planes[0].Id : c.Plane) is { } p: Remove(world, p, note); break;
             default:
@@ -646,10 +655,10 @@ public sealed partial class Planes
         }
         if (!p.Flying && p.HoverWanted && flown && p.Slide.Y > 0)
         {
-            // straight up off the skids
+            // straight up off the skids with a weighted rotor/jet spool instead of an instant jump
             Leave(p);
             (p.Flying, p.Hovering, p.AirTicks, p.Slope) = (true, true, 0, 0);
-            p.Jet = Hover.From(p.S) with { Pods = p.Jet.Pods, Vy = 1.5 };
+            p.Jet = Hover.From(p.S) with { Pods = p.Jet.Pods, Vy = 0.35 };
             Counters.Add("plane.hover_takeoff");
             note($"plane {p.Id}: up on its {(p.Frame.Heli is null ? "jets" : "rotor")}");
         }
@@ -758,6 +767,8 @@ public sealed partial class Planes
                     Counters.Add("plane.walls_lift");
                 }
             }
+            // a helicopter always hangs on its rotor in the air (never stuck on wings where Q/E slide is ignored)
+            if (p.Frame.Heli is not null && !p.Hovering) OnRotor(p);
             // the jets take it when it is slow enough; until then it brakes on its wings
             bool slowing = flown && p.HoverWanted && !p.Hovering;
             if (slowing && Hover.Ready(c, p.S))
@@ -772,19 +783,21 @@ public sealed partial class Planes
                 bool edge = home.X != 0 || home.Z != 0;
                 double heading = aim is { } h && h.X * h.X + h.Z * h.Z > 1e-6 ? Math.Atan2(h.X, h.Z) : p.S.Chi;
                 p.AimNose = !edge && p.HoverWanted && aim is { } e ? (float)Math.Clamp(Math.Atan2(e.Y, Math.Sqrt(e.X * e.X + e.Z * e.Z)), -0.35, 0.35) : 0f;
+                double unsteady = p.Auto ? 0 : 0.15 + 0.85 * (1.0 - Math.Clamp(p.Health / MathF.Max(1f, p.Frame.Health), 0f, 1f));
                 if (p.Frame.Heli is not null)
                 {
                     // the aim help's circling target runs ahead by itself
-                    Heli.Step(c, ref p.Jet, ref p.S, new HoverAsk(edge ? 1 : p.Auto ? 0.6 : p.Slide.Z, edge ? 0 : p.Slide.X, p.Auto ? 0 : p.Slide.Y, heading), above, flown, out double dip, dt);
+                    Heli.Step(c, ref p.Jet, ref p.S, new HoverAsk(edge ? 1 : p.Auto ? 0.6 : p.Slide.Z, edge ? 0 : p.Slide.X, p.Auto ? 0 : p.Slide.Y, heading), above, flown, out double dip, dt, unsteady);
                     p.AimNose = p.Auto ? (float)dip : p.AimNose + (float)dip;
                     if (!flown) Counters.Add("plane.rotor_failing");
                 }
-                else if (Hover.Step(c, ref p.Jet, ref p.S, new HoverAsk(edge ? 1 : p.Slide.Z, edge ? 0 : p.Slide.X, p.Slide.Y, heading, !p.HoverWanted, p.Arcade), above, dt))
+                else if (Hover.Step(c, ref p.Jet, ref p.S, new HoverAsk(edge ? 1 : p.Slide.Z, edge ? 0 : p.Slide.X, p.Slide.Y, heading, !p.HoverWanted, p.Arcade), above, dt, unsteady))
                 {
                     LeaveJets(p);
                     Counters.Add("plane.to_wings");
                     note($"plane {p.Id}: on its wings at {p.S.V * 3.6:0} km/h, {above:0} m up");
                 }
+                else p.AimNose += (float)p.Jet.Pitch;
             }
             else
             {

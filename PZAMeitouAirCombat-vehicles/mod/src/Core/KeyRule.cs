@@ -5,7 +5,7 @@ using Meitou.Game.Host.Input;
 
 namespace PZA.AirCombat.Meitou;
 
-public enum PlaneKey { None, Seat, Supply, Wheels, Pods, Sight, Weapon, Quiet }
+public enum PlaneKey { None, Seat, Supply, Wheels, Pods, Sight, Weapon, Bail, Quiet }
 
 public static class KeyRule
 {
@@ -18,6 +18,7 @@ public static class KeyRule
         if (key == Key.N) return PlaneKey.Seat;
         if (key == Key.U) return PlaneKey.Wheels;   // undercarriage; U leaves a fight in PZA's Souls Combat, Shift + U is PZA's Supply Lines' ledger: on foot they stay so
         if (key == Key.T && shift) return PlaneKey.Supply;
+        if (key == Key.Enter && shift) return PlaneKey.Bail;
         if (key == Key.B && shift && pods) return PlaneKey.Pods;
         // on foot R is the game's "stop movement" and Shift + R PZA's Service Record: the first is the plane's while flying, the second stays that mod's
         if (key == Key.R && !shift) return sight ? PlaneKey.Sight : PlaneKey.Quiet;

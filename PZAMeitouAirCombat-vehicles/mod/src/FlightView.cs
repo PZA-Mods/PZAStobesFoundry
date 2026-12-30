@@ -43,8 +43,29 @@ public sealed class FlightView : ICameraModifier
     public const float AimCone = 1.2f, FlickRate = 2.5f, FlickBurst = 0.25f;
     static float s_spare = FlickBurst;
     static long s_moved;
-    /// <summary>How far ahead of the craft the world is loaded round (s of flight).</summary>
-    const float Lead = 1.5f;
+    /// <summary>How far ahead of the craft the world's 3x3 zone block is centred while flying (s of flight, min/max horizontal lead u;
+    /// kept under one zone = 4608 u so the craft's own zone always stays inside the 3x3 block while two zones ahead pre-load for strafing).</summary>
+    const float Lead = 5.0f, MinLeadDist = 2000f, MaxLeadDist = 4200f;
+
+    /// <summary>Where the simulation's camera focus should sit so NPCs ahead of a diving/flying craft are already loaded (pure).</summary>
+    public static Vector2 LoadFocus(Vector3 at, Vector3 velocity, Vector3 look, Vector3? gunAt, bool flying)
+    {
+        if (!AirMath.Ok(at)) return Vector2.Zero;
+        var here = new Vector2(at.X, at.Z);
+        if (!flying) return here;
+        if (gunAt is { } g && AirMath.Ok(g))
+        {
+            var dg = new Vector2(g.X - at.X, g.Z - at.Z);
+            float len = dg.Length();
+            if (len > 1f) return here + dg * (MathF.Min(len, MaxLeadDist) / len);
+        }
+        var vel = AirMath.Ok(velocity) ? new Vector2(velocity.X, velocity.Z) : Vector2.Zero;
+        float speed = vel.Length();
+        var dir = speed > 50f ? vel / speed
+            : AirMath.Ok(look) && new Vector2(look.X, look.Z) is var lk && lk.LengthSquared() > 1e-4f ? Vector2.Normalize(lk)
+            : Vector2.Zero;
+        return dir == Vector2.Zero ? here : here + dir * Math.Clamp(speed * Lead, MinLeadDist, MaxLeadDist);
+    }
 
     static bool s_active, s_ask;
     static readonly Cockpit s_cockpit = new();
@@ -147,7 +168,7 @@ public sealed class FlightView : ICameraModifier
     public static bool Esc(Action<SimCommand> send, long tick, AirView? view)
     {
         if (!s_active) return false;
-        if (view?.Planes.FirstOrDefault(p => p.Id == s_plane) is { Id: > 0, Flying: false, Speed: < 2f }) send(new PlaneCommand("leave", s_plane) { Tick = tick + 1 });
+        if (view?.Planes.FirstOrDefault(p => p.Id == s_plane) is { Id: > 0, Flying: false, Speed: < 5f }) send(new PlaneCommand("leave", s_plane) { Tick = tick + 1 });
         s_cockpit.Close();
         Stop("Esc");
         return true;
@@ -259,6 +280,7 @@ public sealed class FlightView : ICameraModifier
         if (s_hooked && s_held == key) return true;   // the keyboard's own repeat
         s_held = key;
         if (what == PlaneKey.Supply) s_supply = true;
+        else if (what == PlaneKey.Bail) s_bail = true;
         else if (what == PlaneKey.Seat) SwapSeat();
         else if (what == PlaneKey.Wheels)
         {
@@ -342,7 +364,7 @@ public sealed class FlightView : ICameraModifier
         return new(Math.Clamp(-off.X * 2.5f - s_roll, -1f, 1f), Math.Clamp(-off.Y * 2.5f + s_pitch * -1f, -1f, 1f));
     }
 
-    static bool s_supply, s_supplied;
+    static bool s_supply, s_supplied, s_bail;
     public const string PlaneSupplied = "Aircraft resupplied: guns, bombs, rockets and hull";
     /// <summary>True once after the key was taken: the frame says so on the screen.</summary>
     public static bool Supplied()
@@ -567,7 +589,7 @@ public sealed class FlightView : ICameraModifier
         float Two(Key plus, Key minus) => (input.IsDown(plus) ? 1f : 0f) - (input.IsDown(minus) ? 1f : 0f);
         const float step = 1f / 45;   // full throttle in about a second and a half of control ticks
         s_slide = Vector3.Zero;
-        if (s_jump && s_hover)
+        if (s_heli || s_jump && s_hover)
         {
             s_slide = new Vector3(Two(Key.A, Key.D), Math.Clamp(Two(Key.E, Key.Q) + Two(Key.Up, Key.Down), -1f, 1f), Two(Key.W, Key.S));
             (s_pitch, s_roll, s_yaw, s_brake) = (0, 0, 0, false);
@@ -684,10 +706,19 @@ public sealed class FlightView : ICameraModifier
         s_want = want;   // the camera eases toward it (ModifyCamera)
         if (!s_haveLook) s_view = s_look = s_wantWas = want;
         s_haveLook = true;
-        var focus = at + p.Velocity * Lead;
-        DroneFeed.FlightCamera((new Vector2(focus.X, focus.Z), MathF.Atan2(-s_look.X, -s_look.Z)));
+        var focus = LoadFocus(at, p.Velocity, s_look, s_guns, p.Flying);
+        DroneFeed.FlightCamera((focus, MathF.Atan2(-s_look.X, -s_look.Z)));
         if (!s_hooked) aim = free ? Aim(s_look, f.Pointer, f.ScreenSize, Lens) : s_look;
 
+        if (s_bail)
+        {
+            s_bail = false;
+            send(new PlaneCommand("bail", p.Id) { Tick = f.Tick + 1 });
+            s_cockpit.Close();
+            Stop("bail");
+            Counters.Add("flightview.bail");
+            return;
+        }
         if (s_supply)
         {
             s_supply = false;

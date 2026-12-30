@@ -28,36 +28,71 @@ public sealed record HeliKit(string Rotor, Vector3 Hub, string TailRotor, Vector
 public static class Heli
 {
     /// <summary>Full key: back, sideways, up, down (m/s; ahead: the craft's top speed); the turn on the spot (rad/s) and how fast that builds up (rad/s^2).</summary>
-    public const double Back = 15, Side = 18, Up = 9, Down = 7, Turn = 1.3, TurnGain = 2.5, TurnBuild = 5;
+    public const double Back = 15, Side = 18, Up = 15, Down = 14, Turn = 1.3, TurnGain = 2.5, TurnBuild = 5;
     /// <summary>The rotor's most pull, and the most of it along and across (g); across grows from the first at a stand to the second at Fast m/s.</summary>
-    public const double Most = 1.75, Along = 0.45, Across = 0.45, AcrossFast = 1.2, Fast = 30, BankRate = 1.8;
+    public const double Most = 2.0, Along = 0.45, Across = 0.45, AcrossFast = 1.2, Fast = 30, BankRate = 1.8, PitchRate = 1.8, MaxPitch = 0.28;
     /// <summary>Nobody at the stick: the lift left (g), the sink it ends at (m/s) and the spin (rad/s).</summary>
     public const double Left = 0.5, Fall = 18, Spin = 2.5;
-    const double Gain = 1.2;
+    const double Gain = 1.2, UpGain = 4.5, AttitudeGain = 3.5, SpinResponse = 5.0;
 
-    /// <summary>One step. <paramref name="above"/> metres over the ground, <paramref name="dip"/>: how far the nose hangs under the aim (rad, never up). Nasty input: nothing moves.</summary>
-    public static void Step(CraftSpec c, ref HoverState j, ref FlightState s, HoverAsk ask, double above, bool flown, out double dip, double dt = Flight.Tick)
+    /// <summary>One step. <paramref name="above"/> metres over the ground, <paramref name="dip"/>: cyclic pitch (rad, negative nose-down accelerating,
+    /// positive nose-up braking flare). <paramref name="unsteady"/> (0..1): subtle hover sway, stronger when damaged. Tilt-coupled thrust, 2nd-order
+    /// attitude inertia, gust swells and autorotation crash spiral inspired by VehicleFramework's FlightDynamics (independent implementation, no dependency).
+    /// Nasty input: nothing moves.</summary>
+    public static void Step(CraftSpec c, ref HoverState j, ref FlightState s, HoverAsk ask, double above, bool flown, out double dip, double dt = Flight.Tick, double unsteady = 0)
     {
         dip = 0;
-        if (!Flight.Ok(s) || !double.IsFinite(j.Vx + j.Vy + j.Vz + j.Yaw) || !(dt > 0) || !double.IsFinite(dt)) return;
+        if (!Flight.Ok(s) || !double.IsFinite(j.Vx + j.Vy + j.Vz + j.Yaw + j.Pitch + j.PitchVel + j.BankVel + j.Phase) || !(dt > 0) || !double.IsFinite(dt)) return;
         dt = Math.Min(dt, 0.1);
         static double Unit(double v) => double.IsFinite(v) ? Math.Clamp(v, -1, 1) : 0;
         double sin = Math.Sin(s.Chi), cos = Math.Cos(s.Chi);
         double ahead = j.Vx * sin + j.Vz * cos, left = j.Vx * cos - j.Vz * sin, flat = Math.Sqrt(ahead * ahead + left * left);
 
-        // up and down: a speed to hold, gentler near the ground
-        double up = flown ? Unit(ask.Up) : -1, most = Math.Min(Down, 1 + 0.35 * Math.Max(0, double.IsFinite(above) ? above : 0));
-        double lift = flown ? 1 + Math.Clamp((up * (up > 0 ? Up : most) - j.Vy) * Gain / Flight.G, -0.5, 0.5) : j.Vy > -Fall ? Left : 1;
+        // up and down: a speed to hold, gentler near the ground; without a pilot, autorotation sink drag slows the drop as it spirals down
+        double up = flown ? Unit(ask.Up) : -1, most = Math.Min(Down, 1 + 0.5 * Math.Max(0, double.IsFinite(above) ? above : 0));
+        double sinkRatio = Math.Max(0, -j.Vy) / Fall;
+        double fallLift = Math.Min(1.0, Left + (1.0 - Left) * sinkRatio * sinkRatio * sinkRatio);
+        double lift = flown ? 1 + Math.Clamp((up * (up > 0 ? Up : most) - j.Vy) * UpGain / Flight.G, -1.0, 0.85) : fallLift;
         double spare = Math.Sqrt(Math.Max(0, Most * Most - lift * lift));
 
         // along and across, in g: the drag is carried, the rest closes the gap to what is asked
         double a = flown ? Unit(ask.Ahead) : 0, side = flown ? Unit(ask.Left) * Side : 0, drag = Along * 0.6 / (c.Top * c.Top) * flat;   // times a velocity: 0.27 g at the top speed
         double wantAhead = a > 0 ? a * c.Top : a * Back, bend = Across + (AcrossFast - Across) * Math.Min(1, flat / Fast);
-        double fwd = flown ? Math.Clamp((wantAhead - ahead) * Gain / Flight.G + drag * ahead, -Along, Along) : 0;
-        double across = flown ? Math.Clamp((side - left) * Gain / Flight.G + drag * left, -bend, bend) : 0;
-        double size = Math.Sqrt(fwd * fwd + across * across);
-        if (size > spare && size > 0) (fwd, across) = (fwd * spare / size, across * spare / size);
-        (j.Vx, j.Vy, j.Vz) = (j.Vx + (fwd * sin + across * cos - drag * j.Vx) * Flight.G * dt, j.Vy + (lift - 1) * Flight.G * dt, j.Vz + (fwd * cos - across * sin - drag * j.Vz) * Flight.G * dt);
+        double wantFwd = flown ? Math.Clamp((wantAhead - ahead) * Gain / Flight.G + drag * ahead, -Along, Along) : 0;
+        double wantAcross = flown ? Math.Clamp((side - left) * Gain / Flight.G + drag * left, -bend, bend) : 0;
+        double size = Math.Sqrt(wantFwd * wantFwd + wantAcross * wantAcross);
+        if (size > spare && size > 0) (wantFwd, wantAcross) = (wantFwd * spare / size, wantAcross * spare / size);
+
+        // subtle deterministic hover sway with calm-to-gust swell envelope when unsteady > 0 (0 in pure tests; stronger when damaged)
+        double gustFwd = 0, gustSide = 0, gustUp = 0;
+        if (flown && unsteady > 0 && double.IsFinite(unsteady))
+        {
+            double u = Math.Clamp(unsteady, 0, 1);
+            j.Phase = (j.Phase + dt) % 628.3185307179586;
+            double swell = 0.35 + 0.65 * Math.Pow(0.5 + 0.5 * Math.Sin(Math.Tau * j.Phase / 11.3), 2);
+            double amp = (0.015 + 0.08 * u * u) * swell;
+            gustFwd = amp * (0.6 * Math.Sin(j.Phase * 1.15) + 0.4 * Math.Sin(j.Phase * 2.4 + 1.1));
+            gustSide = amp * (0.6 * Math.Cos(j.Phase * 0.85 + 0.4) + 0.4 * Math.Sin(j.Phase * 2.05));
+            gustUp = amp * 0.45 * Math.Sin(j.Phase * 1.55 + 2.0);
+        }
+
+        // 2nd-order tilt-coupled rotor disc: pitch/bank angular velocity eases toward target spin; pilotless craft lurches into a crash spiral
+        double wantPitch = flown ? -Math.Atan(wantFwd + gustFwd) : -0.32;
+        double wantBank = flown ? Math.Atan(wantAcross + gustSide) : 0.48;
+        if (!flown && Math.Abs(s.Bank) < 0.05 && Math.Abs(j.BankVel) < 0.05) (j.BankVel, j.PitchVel) = (0.9, -0.35);
+        double targetPitchVel = Math.Clamp((wantPitch - j.Pitch) * AttitudeGain, -PitchRate, PitchRate);
+        double targetBankVel = Math.Clamp(Flight.Wrap(wantBank - s.Bank) * AttitudeGain, -BankRate, BankRate);
+        j.PitchVel += (targetPitchVel - j.PitchVel) * Math.Min(1.0, SpinResponse * dt);
+        j.BankVel += (targetBankVel - j.BankVel) * Math.Min(1.0, SpinResponse * dt);
+        j.Pitch += Math.Clamp(j.PitchVel * dt, -PitchRate * dt, PitchRate * dt);
+        s.Bank = Flight.Wrap(s.Bank + Math.Clamp(j.BankVel * dt, -BankRate * dt, BankRate * dt));
+
+        double fwd = flown ? Math.Clamp(-Math.Tan(j.Pitch), -Along, Along) : 0;
+        double across = flown ? Math.Clamp(Math.Tan(s.Bank), -bend, bend) : 0;
+        double realSize = Math.Sqrt(fwd * fwd + across * across);
+        if (realSize > spare && realSize > 0) (fwd, across) = (fwd * spare / realSize, across * spare / realSize);
+
+        (j.Vx, j.Vy, j.Vz) = (j.Vx + (fwd * sin + across * cos - drag * j.Vx) * Flight.G * dt, j.Vy + (lift - 1 + gustUp) * Flight.G * dt, j.Vz + (fwd * cos - across * sin - drag * j.Vz) * Flight.G * dt);
         s.X += j.Vx * dt;
         s.Z += j.Vz * dt;
         s.H += j.Vy * dt;
@@ -66,8 +101,7 @@ public static class Heli
         double turn = !flown ? Spin : double.IsFinite(ask.Heading) ? Math.Clamp(Flight.Wrap(ask.Heading - s.Chi) * TurnGain, -hardest, hardest) : 0;
         j.Yaw += Math.Clamp(turn - j.Yaw, -TurnBuild * dt, TurnBuild * dt);
         s.Chi = Flight.Wrap(s.Chi + j.Yaw * dt);
-        s.Bank = Flight.Wrap(s.Bank + Math.Clamp(Flight.Wrap(Math.Atan(across) - s.Bank), -BankRate * dt, BankRate * dt));
-        dip = Math.Clamp(-0.5 * Math.Atan(fwd), -0.25, 0);
+        dip = Math.Clamp(0.65 * j.Pitch, -MaxPitch, MaxPitch);
         // the rest of the craft reads speed and climb from here, as from the jump jet's
         flat = Math.Sqrt(j.Vx * j.Vx + j.Vz * j.Vz);
         s.V = Math.Sqrt(flat * flat + j.Vy * j.Vy);

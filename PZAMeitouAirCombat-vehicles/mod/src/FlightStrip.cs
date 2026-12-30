@@ -93,6 +93,7 @@ public static class FlightStrip
             a.Add("Hold Alt: cursor");
         }
         a.Add(!s.Flying && s.Stopped ? "Esc: get out" : "Esc: leave this view");
+        if (s.Flying || !s.Stopped) a.Add("Shift + Enter: bail out");
         if (s.Flying && mouse) a.Add("[ ]: rounds land here");
         return [.. a];
     }

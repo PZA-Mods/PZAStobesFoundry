@@ -13,8 +13,9 @@ using System.Numerics;
 
 namespace PZA.AirCombat.Meitou;
 
-/// <summary>A living person on the ground as the guns see one. Down: knocked out (still hit, never aimed at).</summary>
-public readonly record struct Walker(int Slot, Vector3 Feet, Vector3 Velocity, int Faction, bool Down);
+/// <summary>A living person or animal on the ground as the guns see one. Down: knocked out (still hit, never aimed at).
+/// Top/Radius: race hull height and horizontal half-extent (defaults: human High/Ball); Animal: non-player wildlife (takes cannon splash too).</summary>
+public readonly record struct Walker(int Slot, Vector3 Feet, Vector3 Velocity, int Faction, bool Down, float Top = GroundFire.High, float Radius = GroundFire.Ball, bool Animal = false);
 
 public static class GroundFire
 {
@@ -117,7 +118,7 @@ public static class GroundFire
             // a cheap first look: a third of a radian round the line, the target's own way and the drop counted in later
             if (w.Down || !(far < Range * Range) || !(far > 1f) || Vector3.Dot(d, line) < 0.94f * MathF.Sqrt(far)) continue;
             if (w.Faction == faction || !want(w.Faction)) continue;
-            var aim = w.Feet + new Vector3(0, (Low + High) / 2, 0);
+            var aim = w.Feet + new Vector3(0, (Low + MathF.Max(w.Top, Low)) / 2, 0);
             if (AirGuns.Lead(from, own, aim, w.Velocity, g.Speed, g.Life) is not { } lead) continue;
             float off = AirMath.Angle(line, lead.Dir), share = Share(off, off * Vector3.Distance(from, aim), aimed);
             if (!(share > 0f) || off >= near) continue;
@@ -145,7 +146,7 @@ public static class GroundFire
     /// <summary>Where a step (up to the share <paramref name="limit"/>) comes nearest to a body's line: the share, the distance, the place on the body.</summary>
     public static (float U, float Off, Vector3 On) Pass(Vector3 a, Vector3 way, float limit, in Walker w)
     {
-        float low = w.Down ? 0f : Low, high = w.Down ? Lying : High;
+        float low = w.Down ? 0f : Low, high = w.Down ? (w.Radius > Ball ? MathF.Max(Lying, w.Radius) : Lying) : MathF.Max(w.Top, Low);
         // the nearest points of two segments: settled in a few turns between them (each keeps its best, both stay on their line)
         float len2 = MathF.Max(way.LengthSquared(), 1e-6f), u = 0f, h = (low + high) / 2;
         // the body's line stands upright: solve for the flat part exactly when the way is not upright too
@@ -177,9 +178,11 @@ public static class GroundFire
         for (int i = 0; i < people.Count; i++)
         {
             var w = people[i];
-            if (MathF.Abs(w.Feet.X - middle.X) > round || MathF.Abs(w.Feet.Z - middle.Z) > round || w.Faction == faction) continue;
+            float bodyR = MathF.Max(w.Radius, Ball);
+            float pad = round + MathF.Max(0f, w.Top - High) + MathF.Max(0f, bodyR - Ball);
+            if (MathF.Abs(w.Feet.X - middle.X) > pad || MathF.Abs(w.Feet.Z - middle.Z) > pad || w.Faction == faction) continue;
             var (u, d, on) = Pass(a, way, limit, w);
-            if (d > (enemy(w.Faction) ? reach : Ball) || d > Ball && !Open(a + way * u, way, on, wall)) continue;
+            if (d > (enemy(w.Faction) ? MathF.Max(reach, bodyR) : bodyR) || d > bodyR && !Open(a + way * u, way, on, wall)) continue;
             if (u > at || u == at && d >= off) continue;
             (at, off, found) = (u, d, i);
         }
@@ -206,9 +209,10 @@ public static class GroundFire
         for (int i = 0; i < people.Count && hurt.Count < BurstBodies; i++)
         {
             var w = people[i];
-            if (i == struck || MathF.Abs(w.Feet.X - at.X) > burst || MathF.Abs(w.Feet.Z - at.Z) > burst || w.Faction == faction || !enemy(w.Faction)) continue;
+            float extra = MathF.Max(0f, w.Radius - Ball);
+            if (i == struck || MathF.Abs(w.Feet.X - at.X) > burst + extra || MathF.Abs(w.Feet.Z - at.Z) > burst + extra || w.Faction == faction || !enemy(w.Faction) && !w.Animal) continue;
             var (_, off, on) = Pass(at, Vector3.Zero, 1f, w);
-            if (BurstShare(off, burst) is > 0f and var share && Open(at, way, on, wall)) hurt.Add((i, share));
+            if (BurstShare(MathF.Max(0f, off - extra), burst) is > 0f and var share && Open(at, way, on, wall)) hurt.Add((i, share));
         }
     }
 }

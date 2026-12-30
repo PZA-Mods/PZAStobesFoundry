@@ -592,6 +592,10 @@ public static class DroneFeed
     static bool s_flight;
     static object? s_flightFollow;
     static (Vector2 Pivot, float Yaw, float Pitch, float Dist)? s_flightSaved;
+    /// <summary>0.49.6: minimum character draw & lifted-eye reach while flying (u; 900 m). Meitou's EyeLift clamps CharacterRenderer to
+    /// LiftedReach = 3000 u (300 m) above 184 m AGL, which hid ground NPCs during strafing runs; restored on exit.</summary>
+    public const float FlightNpcReach = 9000f;
+    static (object Chars, float Draw, float Lifted)? s_flightChars;
 
     /// <summary>2026-12-25, the aircraft: keeps the game's own camera (what the world loads round) over a point, at the player's own pitch and
     /// distance; null gives back the follow and the zoom, over the last point.</summary>
@@ -605,14 +609,52 @@ public static class DroneFeed
                 s_flightFollow = SuspendFollow();
                 s_flightSaved = ReadCamera(out var pv, out float y, out float p, out float d) ? (pv, y, p, d) : null;
             }
+            RaiseFlightNpcReach();
             if (s_flightSaved is { } s) PlaceCamera(t.Pivot, t.Yaw, s.Pitch, s.Dist);
             return;
         }
         if (!s_flight) return;
         s_flight = false;
         s_flightSaved = null;
+        RestoreFlightNpcReach();
         RestoreFollow(s_flightFollow);
         s_flightFollow = null;
+    }
+
+    static object? ActiveCharacters() => Get(s_host, "ActiveCharacters") ?? Get(Get(s_host, "Gpu"), "Characters");
+
+    static void RaiseFlightNpcReach()
+    {
+        if (s_flightChars is not null) return;
+        var chars = ActiveCharacters();
+        if (chars is null) return;
+        try
+        {
+            var ty = chars.GetType();
+            var drawProp = ty.GetProperty("DrawDistance", Any);
+            var liftedProp = ty.GetProperty("LiftedReach", Any);
+            if (drawProp?.GetValue(chars) is not float draw || liftedProp?.GetValue(chars) is not float lifted) return;
+            s_flightChars = (chars, draw, lifted);
+            if (drawProp.CanWrite && draw < FlightNpcReach) drawProp.SetValue(chars, FlightNpcReach);
+            if (liftedProp.CanWrite && lifted < FlightNpcReach) liftedProp.SetValue(chars, FlightNpcReach);
+            Counters.Add("flightview.npc_reach_raised");
+        }
+        catch (Exception e) when (e is not OutOfMemoryException) { }
+    }
+
+    static void RestoreFlightNpcReach()
+    {
+        if (s_flightChars is not { } saved) return;
+        s_flightChars = null;
+        try
+        {
+            var ty = saved.Chars.GetType();
+            var drawProp = ty.GetProperty("DrawDistance", Any);
+            var liftedProp = ty.GetProperty("LiftedReach", Any);
+            if (drawProp?.CanWrite == true) drawProp.SetValue(saved.Chars, saved.Draw);
+            if (liftedProp?.CanWrite == true) liftedProp.SetValue(saved.Chars, saved.Lifted);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException) { }
     }
 
     static object? SuspendFollow()
