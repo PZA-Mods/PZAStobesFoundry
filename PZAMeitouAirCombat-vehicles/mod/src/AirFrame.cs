@@ -2874,6 +2874,7 @@ public sealed class AirFrame(ModContext context)
                 Counters.Add("draw.mine");
                 continue;
             }
+            if (c.Vest) continue;   // worn Tactical IED Vest is already drawn by the character's armour slot, never float a keg in their body
             if (c.Carried)
             {
                 // strapped (E8): the keg rides the animal's back, a little smaller, turned with it

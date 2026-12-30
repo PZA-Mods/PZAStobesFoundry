@@ -1,28 +1,39 @@
-# Stobe's Foundry (Meitou) - source
+# Stobe's Foundry (Meitou) — Source
 
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/V1V52D7I3O)
 
-> **Version 0.17.42 (BETA)**, by PZA. Licence: GNU GPL version 3 or later (`LICENSE`).
+> **Version 0.49.12 (BETA)**, by PZA. Licence: GNU GPL version 3 or later (`LICENSE`).
 
-A Meitou code mod: flak, artillery, catapults, rockets, IEDs, car bombs and buildings that fall.
-Mod id `pza.aircombat`, folder and load-order name `PZAStobesFoundry`. Needs Meitou `>=0.39.0`;
-the walkers and bolt-on vehicle parts also need
-[VehicleFramework](https://github.com/deseven/MeitouVehicleFramework) 0.3.2 or newer (optional).
+A Meitou code mod for Kenshi: **aircraft & helicopters**, **artillery & flak**, **Giant Stobe (Behemoth)**, **walkers**, **loitering drones**, **Scrap Carbine & Scrap Pistols**, **IEDs, car bombs & Tactical IED Vests**, **ballistic missiles & fallout**, and **destructible buildings**.
 
-This repository is a snapshot of the source shipped with the 0.17.42 beta, kept for posterity and sharing.
-Each folder is one source tree at the commit the release was built from:
+- **Mod id:** `pza.aircombat`
+- **Folder / load-order name:** `PZAStobesFoundry`
+- **Requires:** MeitouClient `>=0.49.0`
+- **Optional:** [VehicleFramework](https://github.com/deseven/MeitouVehicleFramework) `0.3.2+` (for walkers and bolt-on vehicle weapons)
+
+## Highlights (0.49.x)
+
+- **Flyable Aircraft & Rotorcraft:** SF24 Iron Spider gunship helicopter, SF8 Skimmer jump jet (hover/wing transition), SF51 Old Bonedog, SF4 Blood Spider carrier fighter, Gutterhog, SF16 Beak Thing, Duster, SF17 Leviathan heavy bomber, and more — with tilt-coupled heli/hover flight dynamics, braking flare, gust sway, autorotation crash spirals, and `Shift + Enter` anytime exit / mid-air bail-out.
+- **Artillery & Air Defence:** Flak guns (with timed & proximity fuses), field guns, howitzers, rocket racks, catapults, trebuchets, and AI gunners.
+- **Giant Stobe & Walkers:** Rideable Behemoth with mounted weapons, autonomous kaiju duels, and bolt-on vehicle turrets.
+- **Ordnance & Gadgets:** Loitering drones with targeting pod, Scrap Carbine & Scrap Pistols (opt-in in Settings -> Mods), pressure/timer/command IEDs, car bombs, Tactical IED Vest, ballistic missile silos, and destructible structures.
+- **Public Mod API (`FoundryApi` v14):** Zero-dependency reflection contract for external mods (including WASD & Controller Support and TimeLight VR aircraft/turret/Stobe integration).
+
+## Repository Layout
+
+This repository holds the GPLv3 Corresponding Source matching the **0.49.12** Steam Workshop / GitHub beta release:
 
 | Folder | What |
-|---|---|
-| `PZAMeitouAirCombat-vehicles` | the mod itself (`mod/`) |
-| `PZAMeitouUi` | PZA's shared window code, compiled into the mod |
+| --- | --- |
+| `PZAMeitouAirCombat-vehicles` | The mod itself (`mod/`) |
+| `PZAMeitouUi` | PZA's shared window/UI code, compiled into the mod |
 
 ## Build
 
-Install the .NET SDK, unpack a Meitou release, then in PowerShell:
+Install the .NET SDK, unpack a Meitou release (`>=0.49.0`), then in PowerShell:
 
-```
-.\PZAMeitouAirCombat-vehicles\mod\build.ps1 -MeitouDir <the unpacked Meitou folder>
+```powershell
+.\PZAMeitouAirCombat-vehicles\mod\build.ps1 -MeitouDir <unpacked Meitou folder>
 ```
 
-It stages `mod\out\PZAStobesFoundry\`. See `BUILD.txt`.
+It stages `mod\out\PZAStobesFoundry\`. See `BUILD.txt` for details.

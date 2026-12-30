@@ -19,8 +19,124 @@ namespace PZA.AirCombat.Meitou;
 
 public static class FoundryApi
 {
-    /// <summary>The contract version (13: where the Behemoths are; 12: CarbineRides; 11: air strikes; 10: the IEDs on command; 9: Behemoth mounted weapons radial & crosshair fire; 8: CarbineFireRay; 4: Scrap Carbine; 3: OnSpot; 2: Aiming).</summary>
-    public const int Version = 13;
+    /// <summary>The contract version (14: aircraft in VR / external flight views; 13: where the Behemoths are; 12: CarbineRides; 11: air strikes; 10: the IEDs on command; 9: Behemoth mounted weapons radial & crosshair fire; 8: CarbineFireRay; 4: Scrap Carbine; 3: OnSpot; 2: Aiming).</summary>
+    public const int Version = 14;
+
+    #region Version 14: aircraft in VR / external flight views (2026-12-30, for TimeLight VR; zero impact unless an external view holds a plane)
+
+    static readonly ConcurrentQueue<PlaneCommand> s_planes = new();
+    static readonly object s_viewHoldLock = new();
+    static int s_heldPlane;
+    static long s_heldUntilTick, s_holdAllUntilTick;
+
+    /// <summary>Version 14: an external flight view (such as VR) holds <paramref name="planeId"/> for <paramref name="ticks"/> ticks so Stobe's Foundry's
+    /// desktop FlightView does not hijack the camera, lock the mouse, or overwrite flight input. Auto-lapses if not renewed.</summary>
+    public static void PlaneHoldView(int planeId, int ticks = 30)
+    {
+        if (planeId <= 0) return;
+        long now = Latest?.Tick ?? 0;
+        lock (s_viewHoldLock)
+        {
+            s_heldPlane = planeId;
+            s_heldUntilTick = now + Math.Clamp(ticks, 5, 180);
+        }
+    }
+
+    /// <summary>Version 14: releases an external flight view hold on <paramref name="planeId"/> immediately.</summary>
+    public static void PlaneReleaseView(int planeId)
+    {
+        lock (s_viewHoldLock)
+            if (planeId <= 0 || s_heldPlane == planeId) (s_heldPlane, s_heldUntilTick, s_holdAllUntilTick) = (0, 0, 0);
+    }
+
+    internal static bool IsPlaneViewHeld(int planeId, long tick)
+    {
+        if (planeId <= 0) return false;
+        lock (s_viewHoldLock) return (s_heldPlane == planeId && tick <= s_heldUntilTick) || tick <= s_holdAllUntilTick;
+    }
+
+    /// <summary>Version 14: true while <paramref name="id"/> sits in a Foundry aircraft (pilot or second seat); <paramref name="planeId"/> is its id (0 when not).</summary>
+    public static bool PlanePiloting(CharacterId id, out int planeId)
+    {
+        planeId = 0;
+        if (id.IsNone || Latest is not { } v) return false;
+        foreach (var p in v.Planes)
+            if (p.Pilot == id || p.Second == id)
+            {
+                planeId = p.Id;
+                return true;
+            }
+        return false;
+    }
+
+    /// <summary>Version 14: live pose and flight mode of aircraft <paramref name="planeId"/>. False when no such craft exists.</summary>
+    public static bool PlaneState(int planeId, out Vector3 pos, out Quaternion rot, out Vector3 vel, out float speed, out float above,
+        out bool flying, out bool heli, out bool hovers, out bool hovering)
+    {
+        (pos, rot, vel, speed, above, flying, heli, hovers, hovering) = (default, Quaternion.Identity, default, 0f, 0f, false, false, false, false);
+        if (planeId <= 0 || Latest is not { } v) return false;
+        foreach (var p in v.Planes)
+            if (p.Id == planeId)
+            {
+                var f = Airframe.Of(p.Kind);
+                (pos, rot, vel, speed, above, flying, heli, hovers, hovering) =
+                    (p.At, p.Turn, p.Velocity, p.Speed, p.Above, p.Flying, f.Heli is not null, f.Hovers, p.Hovering);
+                return true;
+            }
+        return false;
+    }
+
+    /// <summary>Version 14: spawns an aircraft of <paramref name="kind"/> (console word or alias, e.g. "ironspider", "skimmer", "duster", "sf51", "gutterhog")
+    /// under <paramref name="pilot"/>. Also holds the external view briefly so desktop FlightView does not flash open on spawn.</summary>
+    public static bool PlaneSpawn(CharacterId pilot, string kind, bool inAir = false)
+    {
+        if (NetLink.Joined || pilot.IsNone || s_planes.Count >= MaxAsks) return false;
+        int k = Airframe.Find(kind);
+        if (k < 0) return false;
+        long now = Latest?.Tick ?? 0;
+        lock (s_viewHoldLock) s_holdAllUntilTick = now + 30;
+        s_planes.Enqueue(new PlaneCommand("spawn", 0, pilot) { Tick = 0, Kind = k, InAir = inAir });
+        Counters.Add("api.plane.spawn");
+        return true;
+    }
+
+    /// <summary>Version 14: sends flight controls to <paramref name="planeId"/> and renews the external view hold.</summary>
+    public static bool PlaneInput(int planeId, Vector3 aim, float throttle, float pitch, float roll, float yaw,
+        Vector3 slide, bool hover, bool brake, bool fire, bool drop, bool rockets)
+    {
+        if (NetLink.Joined || planeId <= 0 || s_planes.Count >= MaxAsks) return false;
+        PlaneHoldView(planeId, 30);
+        s_planes.Enqueue(new PlaneCommand("input", planeId)
+        {
+            Tick = 0, Aim = AirMath.Ok(aim) ? aim : Vector3.Zero, Throttle = throttle, Pitch = pitch, Roll = roll, Yaw = yaw,
+            Slide = AirMath.Ok(slide) ? slide : Vector3.Zero, Hover = hover, Brake = brake, Arcade = AirSettings.Now.PlaneArcade,
+            Fire = fire, Drop = drop, Rockets = rockets, Help = AirSettings.Now.PlaneHelp,
+        });
+        return true;
+    }
+
+    /// <summary>Version 14: exits <paramref name="planeId"/> cleanly on the ground (&lt; 5 m/s) or bails out mid-air, and releases the external view hold.</summary>
+    public static bool PlaneBail(int planeId)
+    {
+        if (NetLink.Joined || planeId <= 0 || s_planes.Count >= MaxAsks) return false;
+        PlaneReleaseView(planeId);
+        s_planes.Enqueue(new PlaneCommand("bail", planeId) { Tick = 0 });
+        Counters.Add("api.plane.bail");
+        return true;
+    }
+
+    /// <summary>Version 14: resupplies guns, rockets, bombs and hull of <paramref name="planeId"/>.</summary>
+    public static bool PlaneResupply(int planeId)
+    {
+        if (NetLink.Joined || planeId <= 0 || s_planes.Count >= MaxAsks) return false;
+        s_planes.Enqueue(new PlaneCommand("resupply", planeId) { Tick = 0 });
+        Counters.Add("api.plane.resupply");
+        return true;
+    }
+
+    internal static bool TakePlaneAsk(out PlaneCommand cmd) => s_planes.TryDequeue(out cmd!);
+
+    #endregion
 
     #region Version 13: where the Behemoths are (2026-12-28, for NarkOS' maps; also under the old name AirCombatApi, version 10)
 
@@ -366,6 +482,8 @@ public static class FoundryApi
         while (s_vest.TryDequeue(out _)) { }
         while (s_behemoth.TryDequeue(out _)) { }
         while (s_strikes.TryDequeue(out _)) { }
+        while (s_planes.TryDequeue(out _)) { }
+        PlaneReleaseView(0);
         TakeDetonateAll();
     }
 

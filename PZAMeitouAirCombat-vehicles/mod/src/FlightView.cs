@@ -606,7 +606,7 @@ public sealed class FlightView : ICameraModifier
     public static void Frame(AirView view, AirView? before, ModFrame f, Action<SimCommand> send)
     {
         s_world = f.WorldNumber;
-        var mine = f.TitleOpen ? [] : view.Planes.Where(v => !v.Pilot.IsNone && v.Faction == view.PlayerFaction).ToArray();
+        var mine = f.TitleOpen ? [] : view.Planes.Where(v => !v.Pilot.IsNone && v.Faction == view.PlayerFaction && !FoundryApi.IsPlaneViewHeld(v.Id, f.Tick)).ToArray();
         if (mine.Length == 0) { Stop("no craft with a pilot"); s_cockpit.Clear(); (s_ask, s_away) = (false, ""); return; }
         static long Who(CharacterId id) => id.IsNone ? 0 : ((long)(id.Slot + 1) << 32) | (uint)id.Generation;
         var (seat, why) = s_cockpit.Next([.. mine.Select(v => new Seat(v.Id, Who(v.Pilot), Who(v.Second)))], [.. f.Selected.Select(Who)], s_ask);

@@ -526,6 +526,7 @@ public sealed class AirSystem : ITickSystem, IStateHashed, ISnapshotSource, glob
         while (FoundryApi.TakeAsk(out var ask)) if (_on) _mounts.Ask(world, ask, Note); else Counters.Add("admin.off_dropped");
         while (MissileApi.TakeLaunch(out var la)) if (_on) _silos.Command(world, new SiloCommand("launch", la.Silo, la.Target, Missile: la.Id) { Tick = world.Tick, Gas = la.Gas, Mirv = la.Mirv }, () => ++_nextShot, Note); else Counters.Add("admin.off_dropped");   // 0.17.0
         while (FoundryApi.TakeStrike(out var strike)) if (_on) _planes.Command(world, strike with { Tick = world.Tick }, Note); else Counters.Add("admin.off_dropped");   // 2026-12-27
+        while (FoundryApi.TakePlaneAsk(out var pc)) if (_on) _planes.Command(world, pc with { Tick = world.Tick }, Note); else Counters.Add("admin.off_dropped");   // 2026-12-30: VR / external flight view
         if (FoundryApi.TakeDetonateAll() && _on) _charges.Command(world, new ChargeCommand("detonate") { Tick = world.Tick }, Note);   // 0.30.0
         while (FoundryApi.TakeVestAsk(out var wearer)) if (_on) _charges.Command(world, new ChargeCommand("vest") { Carrier = wearer, Tick = world.Tick }, Note); else Counters.Add("admin.off_dropped");   // 0.16.0
         while (FoundryApi.TakeCarbineAsk(out var ca)) if (_on) _carbines.Ask(world, ca, Note, Fx, Say, (a0, a1, dmg, w) =>
