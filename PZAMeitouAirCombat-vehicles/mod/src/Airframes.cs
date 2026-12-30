@@ -171,7 +171,7 @@ public sealed record Airframe(string Word, CraftSpec Spec, float Gear, Vector3 S
         // the helicopter (user 2026-12-28: "Add it"): places from the model's notes; the glass is left out as on the others
         OnGround(21f, new("ironspider", Crafts.IronSpider, 0, new(0, 14, 26.8f), null, default, 48f, 200f,
             [.. new[] { "fuselage", "left_shield", "right_shield", "left_wing", "right_wing", "tail", "door_left", "door_right", "leg_front_left", "leg_front_right", "leg_rear_left", "leg_rear_right" }.Select(p => $"pza_iron_spider_{p}.mesh")])
-            { Guns = Heavy(PZA.AirCombat.Meitou.Heli.Range, Both(new Vector3(0.8f, 7.19f, 52.08f))), Health = 480f, Above = 40f, Aliases = ["sf24", "helicopter", "heli"],
+            { Guns = Cannon(PZA.AirCombat.Meitou.Heli.Range, Both(new Vector3(0.8f, 7.19f, 52.08f))), Health = 480f, Above = 40f, Aliases = ["sf24", "helicopter", "heli"],
                 Boxes = [new(new(0, 21.8f, 9), new(10, 14.1f, 30), true), new(new(0, 20, -1.3f), new(41, 3.8f, 6.3f), true), new(new(0, 24, -40), new(5, 8, 21), true), new(new(0, 20, 9), new(22.6f, 12, 6), true)],
                 Rockets = RocketLoad.On(Tubes(new(35.6f, 12.98f, 0), new(27.8f, 14.27f, 0))),
                 Heli = new("pza_iron_spider_rotor.mesh", new(0, 40.8f, 0), "pza_iron_spider_tail_rotor.mesh", new(1.5f, 32.3f, -58.3f),

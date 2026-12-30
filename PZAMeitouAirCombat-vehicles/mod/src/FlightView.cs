@@ -74,7 +74,7 @@ public sealed class FlightView : ICameraModifier
     const float YawEase = 5f;
     static double s_clock;
     static Vector3 s_wantWas;
-    static float s_speed, s_pace = 1f;
+    static float s_speed, s_pace = 1f, s_load = 1f, s_fovBoost, s_buffetClock;
     static Vector3 s_seen;
     static int s_plane, s_kind;
     static float s_throttle, s_pitch, s_roll, s_yaw;
@@ -105,8 +105,10 @@ public sealed class FlightView : ICameraModifier
     static string[] s_strip = [];
     static Vector3 s_eye;
     static float s_lens = Lens;
-    /// <summary>The height of the picture now (rad).</summary>
-    static float Wide => ZoomRule.Lens(Seated ? Cabin.Lens : s_lens, s_bigger);
+    /// <summary>The height of the picture now (rad), widening slightly with airspeed for a stronger sense of speed.</summary>
+    static float Wide => ZoomRule.Lens((Seated ? Cabin.Lens : s_lens) + (s_lens == Lens ? s_fovBoost * (1f - s_zoomWay) : 0f), s_bigger);
+    /// <summary>Peripheral radial speed-rush blur (0..0.52) for BlastShader.uAscentBlur while flying fast.</summary>
+    public static float SpeedBlur { get; private set; }
     /// <summary>The zoom: wanted, how far in (0 to 1), and how much bigger things are.</summary>
     static bool s_zoom;
     static float s_zoomWay, s_bigger = 1f;
@@ -184,6 +186,7 @@ public sealed class FlightView : ICameraModifier
         (s_rocket, s_rockets, s_swap) = (null, true, false);
         (s_bomb, s_guns, s_lens, s_strip, s_say) = (null, null, Lens, [], null);
         (s_shots, s_kick, s_firing, s_hull, s_hurt) = (0, 0f, false, -1f, 1f);
+        (s_load, s_fovBoost, s_buffetClock, SpeedBlur) = (1f, 0f, 0f, 0f);
         Wasd(false);
         WasdViewBack();
         s_held = null;
@@ -641,7 +644,11 @@ public sealed class FlightView : ICameraModifier
         (s_jump, s_air, s_heli) = (Airframe.Of(p.Kind).Hovers, p.Flying, Airframe.Of(p.Kind).Heli is not null);
         if (s_heli) (s_hover, s_throttle) = (true, 0f);
         s_frame = f;
-        (s_speed, s_pace) = (p.Velocity.Length(), f.Paused ? 0f : (float)f.Speed);
+        (s_speed, s_pace, s_load) = (p.Velocity.Length(), f.Paused ? 0f : (float)f.Speed, p.Load);
+        float speedK = Math.Clamp((p.Speed - 100f) / 120f, 0f, 1f);
+        float lowBonus = p.Flying && p.Above < 60f ? (1f - p.Above / 60f) * 0.22f : 0f;
+        float gBonus = Math.Clamp((MathF.Abs(p.Load) - 3.5f) / 5f, 0f, 0.20f);
+        SpeedBlur = p.Flying && !p.Hovering ? Math.Clamp(speedK * (0.36f + lowBonus) + gBonus, 0f, 0.52f) * (1f - 0.7f * s_zoomWay) : 0f;
         // the rudder turns the craft flat: the aim goes with it, by the craft's own clock, so nothing is left to bank for
         double clock = f.Tick + Math.Clamp(f.Alpha, 0f, 1f), gone = Math.Clamp(clock - s_clock, 0, 6);
         s_clock = clock;
@@ -835,7 +842,15 @@ public sealed class FlightView : ICameraModifier
         s_hurt += dt;
         var (up, left, back) = PlaneFeel.Kick(s_size, s_shots, s_kick);
         var (kup, kleft) = PlaneFeel.Knock(s_hurt);
-        return (up + kup, left + kleft, back);
+        // High-speed & high-G airframe buffet (subtle micro-vibration above ~380 km/h or 3g)
+        float speedB = Math.Clamp((s_speed / 10f - 105f) / 110f, 0f, 1f);
+        float loadB = Math.Clamp((MathF.Abs(s_load) - 3.0f) / 4.0f, 0f, 1f);
+        float b = Math.Clamp(speedB * speedB * 0.65f + loadB * 0.75f, 0f, 1f) * (1f - 0.65f * s_zoomWay);
+        s_buffetClock += dt * (24f + 18f * b);
+        float bUp = b * 0.0028f * (MathF.Sin(s_buffetClock * 1.37f) + 0.5f * MathF.Sin(s_buffetClock * 2.91f));
+        float bLeft = b * 0.0022f * (MathF.Cos(s_buffetClock * 1.73f) + 0.5f * MathF.Cos(s_buffetClock * 3.19f));
+        float bBack = b * 2.8f * MathF.Sin(s_buffetClock * 1.11f);
+        return (up + kup + bUp, left + kleft + bLeft, back + bBack);
     }
 
     /// <summary>For the log: pictures in which the craft moved on by less than half, or by more than one and a half times, of what its speed says for the time since
@@ -888,6 +903,9 @@ public sealed class FlightView : ICameraModifier
         if (s_focus && !Seated) { context.FocusDistance = null; context.Camera.Roll = s_rollNow = 0f; s_focus = false; }   // what the seat set stays on the camera until taken back
         if (!s_active || !s_haveLook || context.IsPhotoModeActive || context.IsFreeCamera || context.IsCinemaActive) return;
         var (at, turn, ground) = Now();
+        float camDt = (float)Math.Clamp(context.DeltaTime, 0, 0.1);
+        float wantFovBoost = Math.Clamp((s_speed / 10f - 65f) / 145f, 0f, 1f) * 0.22f;
+        s_fovBoost += (wantFovBoost - s_fovBoost) * (1f - MathF.Exp(-4.5f * camDt));
         s_zoomWay = ZoomRule.Step(s_zoomWay, s_zoom, (float)context.DeltaTime);
         s_bigger = ZoomRule.Bigger(s_zoomWay);
         bool sight = s_lens != Lens;

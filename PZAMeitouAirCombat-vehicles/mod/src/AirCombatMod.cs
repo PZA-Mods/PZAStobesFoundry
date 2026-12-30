@@ -191,9 +191,10 @@ sealed class AirUi(AirFrame frame, Func<string, string> tr) : global::Meitou.Gam
             // 0.17.6: Esc while the shell camera holds the view hands it back (and does not also open the menu)
             if (k.Kind == global::Meitou.Game.Ui.UiKeyInputKind.Down && CamExit.Key(k.Key, k.Shift, k.Ctrl, k.Alt)) return true;
             // Shift + = (Shift + +) or Shift + Numpad+: start / advance HUD-free Behemoth machinima cue sheet (behemoth_cue.txt)
+            // Never swallow when L is held: PZA's SlowMo uses Shift + L + (+/-) to step game speed.
             if (k.Kind == global::Meitou.Game.Ui.UiKeyInputKind.Down
                 && (k.Key == global::Meitou.Game.Host.Input.Key.Equal || k.Key == global::Meitou.Game.Host.Input.Key.KeypadAdd)
-                && k.Shift && !k.Ctrl && !k.Alt && !PzaUi.Typing)
+                && k.Shift && !k.Ctrl && !k.Alt && !PzaUi.Typing && !CamExit.SlowMoChordHeld)
             {
                 frame.TriggerBehemothCue();
                 return true;
@@ -201,7 +202,7 @@ sealed class AirUi(AirFrame frame, Func<string, string> tr) : global::Meitou.Gam
             // 0.17.37: Shift + - or Shift + Numpad-: start / advance the vest run (vest_cue.txt)
             if (k.Kind == global::Meitou.Game.Ui.UiKeyInputKind.Down
                 && (k.Key == global::Meitou.Game.Host.Input.Key.Minus || k.Key == global::Meitou.Game.Host.Input.Key.KeypadSubtract)
-                && k.Shift && !k.Ctrl && !k.Alt && !PzaUi.Typing)
+                && k.Shift && !k.Ctrl && !k.Alt && !PzaUi.Typing && !CamExit.SlowMoChordHeld)
             {
                 frame.TriggerVestCue();
                 return true;

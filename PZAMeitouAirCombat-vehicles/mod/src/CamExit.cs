@@ -82,8 +82,12 @@ static class CamExit
 
     static bool s_walking;
     public static volatile bool TextInputFocused;
+    static volatile bool s_lHeld;
     static volatile bool s_cuePressed, s_vestPressed;
     static bool s_winCueWasDown, s_winVestWasDown;
+
+    /// <summary>True while L is held (PZA's SlowMo uses Shift+L+(+/-) to step game speed; never swallow + / - for cue sheets during that chord).</summary>
+    public static bool SlowMoChordHeld => s_lHeld || (OperatingSystem.IsWindows() && (GetAsyncKeyState(0x4C) & 0x8000) != 0);
 
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vKey);
     [DllImport("user32.dll")] static extern nint GetForegroundWindow();
@@ -94,8 +98,9 @@ static class CamExit
     {
         if (!OperatingSystem.IsWindows() || PzaUi.Typing || TextInputFocused || !OurWindow()) { s_winVestWasDown = false; return false; }
         bool shift = (GetAsyncKeyState(0x10) & 0x8000) != 0, ctrl = (GetAsyncKeyState(0x11) & 0x8000) != 0, alt = (GetAsyncKeyState(0x12) & 0x8000) != 0;
+        bool lHeld = (GetAsyncKeyState(0x4C) & 0x8000) != 0;
         bool minus = (GetAsyncKeyState(0xBD) & 0x8000) != 0 || (GetAsyncKeyState(0x6D) & 0x8000) != 0;
-        bool edge = shift && !ctrl && !alt && minus && !s_winVestWasDown;
+        bool edge = shift && !ctrl && !alt && !lHeld && minus && !s_winVestWasDown;
         s_winVestWasDown = minus;
         return edge;
     }
@@ -126,8 +131,9 @@ static class CamExit
         bool shift = (GetAsyncKeyState(0x10) & 0x8000) != 0;   // VK_SHIFT
         bool ctrl = (GetAsyncKeyState(0x11) & 0x8000) != 0;    // VK_CONTROL
         bool alt = (GetAsyncKeyState(0x12) & 0x8000) != 0;     // VK_MENU
+        bool lHeld = (GetAsyncKeyState(0x4C) & 0x8000) != 0;   // VK_L (SlowMo Shift+L+(+/-) chord)
         bool plus = (GetAsyncKeyState(0xBB) & 0x8000) != 0 || (GetAsyncKeyState(0x6B) & 0x8000) != 0;   // VK_OEM_PLUS (= / +) or VK_ADD (Numpad +)
-        bool edge = shift && !ctrl && !alt && plus && !s_winCueWasDown;
+        bool edge = shift && !ctrl && !alt && !lHeld && plus && !s_winCueWasDown;
         s_winCueWasDown = plus;
         return edge;
     }
@@ -144,7 +150,8 @@ static class CamExit
     {
         try
         {
-            if (input is not null && !PzaUi.Typing && !TextInputFocused)
+            s_lHeld = input is not null && input.IsDown(global::Meitou.Game.Host.Input.Key.L);
+            if (input is not null && !PzaUi.Typing && !TextInputFocused && !s_lHeld)
             {
                 bool shift = input.IsDown(global::Meitou.Game.Host.Input.Key.LeftShift) || input.IsDown(global::Meitou.Game.Host.Input.Key.RightShift);
                 bool ctrl = input.IsDown(global::Meitou.Game.Host.Input.Key.LeftControl) || input.IsDown(global::Meitou.Game.Host.Input.Key.RightControl);

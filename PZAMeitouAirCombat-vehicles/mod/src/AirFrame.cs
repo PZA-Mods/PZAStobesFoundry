@@ -716,6 +716,7 @@ public sealed class AirFrame(ModContext context)
                 }
             }
         }
+        wantBlur = MathF.Max(wantBlur, FlightView.SpeedBlur);
         _ascentBlur += (wantBlur - _ascentBlur) * MathF.Min(1f, dtAlt * 7f);
         if (_ascentBlur < 0.004f && wantBlur == 0f) _ascentBlur = 0f;
         PollBehemothPilot(view, mountedId);
@@ -1186,6 +1187,11 @@ public sealed class AirFrame(ModContext context)
             FlipbookShader.Clock = clock;
             FlipbookShader.Haze = st.Flipbooks ? [.. (after > 0f ? Hazes(_flips.Aftermaths(sim), after, st) : []), .. GasLooks(view)] : [];
             if (st.Flipbooks && after > 0f && FlipbookShader.Haze.Length < FlipbookShader.Hazes && Wisps(view) is { } wisps) FlipbookShader.Haze = [.. FlipbookShader.Haze, wisps];   // 0.33.0
+            if (st.Flipbooks && FlipbookShader.Haze.Length < FlipbookShader.Hazes)
+            {
+                var wash = PlaneWashHazes(view, frame.PreviousSnapshot?.Extra<AirView>(), frame.Alpha, FlipbookShader.Hazes - FlipbookShader.Haze.Length);
+                if (wash.Length > 0) FlipbookShader.Haze = [.. FlipbookShader.Haze, .. wash];
+            }
             GasEffects(view);
             SmokeEffects(view);
             PhosphorEffects(view, frame.Alpha, st.Flipbooks);
@@ -3083,15 +3089,64 @@ public sealed class AirFrame(ModContext context)
                 if (mine) FlightView.WheelsUp = up;
             }
             context.Meshes.Draw($"plane{p.Id}", PlaneLook.Parts(frame, p, seated, folded, spin, whole, body, MissileMesh, HowShellMesh, FlightView.GunTurn(p, before, f.Alpha)));
-            // the jets' dust, low over the ground
-            if (p.Hovering && p.Above < (frame.Heli is null ? 12 : 20) && _now - _jetDust.GetValueOrDefault(p.Id, -1) > 0.25)
+            // rotor/jet downwash & low-pass sand kickup (particles + swirling wisps; paired with volumetric haze in PlaneWashHazes)
+            if (p.Hovering && p.Above < (frame.Heli is null ? 24f : 36f) && _now - _jetDust.GetValueOrDefault(p.Id, -1) > 0.14)
             {
                 _jetDust[p.Id] = _now;
-                var under = p.At with { Y = p.Ground };
-                Layer(GroundDust.At(context, under), under, 0.9f, frame.Heli is null ? 0.8f : 1.6f, true);
+                float ceiling = frame.Heli is null ? 24f : 36f;
+                float k = Math.Clamp(1f - p.Above / ceiling, 0.15f, 1f);
+                var under = at with { Y = p.Ground };
+                string gd = GroundDust.At(context, under);
+                float ringR = (frame.Heli is null ? 45f : 75f) * (0.6f + 0.5f * k);
+                float ang = (float)(_now * 4.5 + p.Id * 2.1);
+                for (int r = 0; r < 2; r++)
+                {
+                    float a = ang + r * MathF.PI;
+                    var spot = under + new Vector3(MathF.Cos(a) * ringR, 0f, MathF.Sin(a) * ringR);
+                    Layer(gd, spot, 1.0f, (frame.Heli is null ? 1.1f : 1.9f) * (0.5f + 0.6f * k), true);
+                }
+                Layer("DustKick_Wisps", under, 1.2f, (frame.Heli is null ? 1.3f : 2.2f) * k, true);
             }
+            else if (p.Flying && !p.Hovering && p.Above < 28f && p.Speed > 25f && _now - _jetDust.GetValueOrDefault(p.Id, -1) > 0.12)
+            {
+                _jetDust[p.Id] = _now;
+                float k = Math.Clamp(1f - p.Above / 28f, 0.15f, 1f) * Math.Clamp((p.Speed - 20f) / 60f, 0.35f, 1.35f);
+                var flatVel = new Vector3(p.Velocity.X, 0f, p.Velocity.Z);
+                var back = flatVel.LengthSquared() > 1f ? -Vector3.Normalize(flatVel) : -Vector3.Transform(Vector3.UnitZ, turn) with { Y = 0f };
+                var under = at with { Y = p.Ground } + back * 45f;
+                string gd = GroundDust.At(context, under);
+                Layer(gd, under, 1.1f, 2.0f * k, true);
+                Layer("DustKick_Wisps", under, 1.3f, 2.4f * k, true);
+            }
+            // wingtip air-cutting vapor ribbons at high speed or high-G pulls
+            if (p.Flying && !p.Hovering && frame.Boxes.Length > 1 && !f.Paused)
+            {
+                float vK = Math.Clamp((p.Speed - 65f) / 115f, 0f, 1f);
+                float gK = Math.Clamp((MathF.Abs(p.Load) - 1.8f) / 3.5f, 0f, 1f);
+                float trailAlpha = Math.Clamp(vK * 0.55f + gK * 0.75f, 0f, 0.92f);
+                if (trailAlpha > 0.05f)
+                {
+                    var wb = frame.Boxes[1];
+                    float tipX = wb.Half.X * 0.96f, tipY = wb.Centre.Y, tipZ = wb.Centre.Z - wb.Half.Z * 0.65f;
+                    var tipL = at + Vector3.Transform(new Vector3(tipX, tipY, tipZ), turn);
+                    var tipR = at + Vector3.Transform(new Vector3(-tipX, tipY, tipZ), turn);
+                    if (!_wingTrails.TryGetValue(p.Id, out var q)) _wingTrails[p.Id] = q = (new(16), new(16));
+                    if (q.Left.Count > 0 && Vector3.DistanceSquared(q.Left[^1], tipL) > 350f * 350f) { q.Left.Clear(); q.Right.Clear(); }
+                    if (q.Left.Count == 0 || Vector3.DistanceSquared(q.Left[^1], tipL) > 16f)
+                    {
+                        q.Left.Add(tipL);
+                        q.Right.Add(tipR);
+                        if (q.Left.Count > 14) { q.Left.RemoveAt(0); q.Right.RemoveAt(0); }
+                    }
+                    DrawWingRibbon(q.Left, tipL, trailAlpha);
+                    DrawWingRibbon(q.Right, tipR, trailAlpha);
+                }
+                else _wingTrails.Remove(p.Id);
+            }
+            else if (!p.Flying || p.Hovering) _wingTrails.Remove(p.Id);
         }
         if (_cabins.Count > 0) foreach (int id in _cabins.Keys.Where(k => !view.Planes.Any(p => p.Id == k)).ToList()) _cabins.Remove(id);
+        if (_wingTrails.Count > 0) foreach (int id in _wingTrails.Keys.Where(k => !view.Planes.Any(p => p.Id == k)).ToList()) _wingTrails.Remove(id);
         PilotPose.Publish(holds);
         Counters.Add("draw.plane_frames");
         MuzzleFlashes(view, before, f);
@@ -3134,6 +3189,23 @@ public sealed class AirFrame(ModContext context)
 
     long _planeHits = -1;
     readonly Dictionary<int, double> _jetDust = [];
+    readonly Dictionary<int, (List<Vector3> Left, List<Vector3> Right)> _wingTrails = [];
+
+    void DrawWingRibbon(List<Vector3> pts, Vector3 tip, float strength)
+    {
+        int n = pts.Count;
+        if (n == 0) return;
+        for (int i = 0; i < n; i++)
+        {
+            var a = pts[i];
+            var b = i + 1 < n ? pts[i + 1] : tip;
+            if (Vector3.DistanceSquared(a, b) < 1f) continue;
+            float t = (i + 1f) / (n + 1f);   // 0 at tail -> 1 at wingtip
+            float w = 0.25f + 1.35f * t;
+            float alpha = strength * 0.68f * t * t;
+            context.AddTracer(b, a, w, new Vector4(0.88f, 0.94f, 1.0f, alpha));
+        }
+    }
     PlaneSound? _planeSound;
     /// <summary>2026-12-28: the hit cue.</summary>
     public HitCue Hits { get; } = new(context);
@@ -3161,8 +3233,8 @@ public sealed class AirFrame(ModContext context)
             var look = PlaneFeel.Look(h.Size);
             bool cannon = h.Size == PlaneFeel.Cannon;
             Layer("kenshi_sparks", h.At, cannon ? 0.35f : 0.24f, look.Sparks * (h.Kind == 1 ? 1.4f : 1f));
-            if (h.Kind is 0 or 3) Layer(GroundDust.At(context, h.At), h.At, cannon ? 0.9f : 0.5f, look.Dust, true);
-            if (cannon && h.Kind != 2) { Layer("kenshi_explosion1", h.At, 0.2f, 0.45f); Layer("kenshi_smoke1", h.At, 0.8f, 0.6f); }
+            if (h.Kind is 0 or 3 || cannon) Layer(GroundDust.At(context, h.At), h.At, cannon ? 0.95f : 0.5f, cannon ? look.Dust * 1.15f : look.Dust, true);
+            if (cannon) { Layer("kenshi_explosion1", h.At, 0.24f, h.Kind == 2 ? 0.42f : 0.58f); Layer("kenshi_smoke1", h.At, 0.85f, h.Kind == 2 ? 0.50f : 0.72f); }
             else if (h.Kind == 1) Layer("kenshi_smoke1", h.At, 0.3f, 0.35f);
         }
     }
@@ -3263,6 +3335,38 @@ public sealed class AirFrame(ModContext context)
 
     /// <summary>The poison cloud's fog per u at its strongest (thinner than the aftermath's dust: you see into it).</summary>
     const float GasDensity = 0.0012f;
+
+    /// <summary>0.49.14: volumetric raymarched sand/dust haze under hovering rotorcraft/jump jets and low-flying planes.</summary>
+    FlipbookShader.HazeLook[] PlaneWashHazes(AirView view, AirView? before, float alpha, int max)
+    {
+        if (max <= 0 || view.Planes.Length == 0) return [];
+        var list = new List<FlipbookShader.HazeLook>(Math.Min(max, view.Planes.Length));
+        foreach (var p in view.Planes)
+        {
+            if (list.Count >= max || !AirMath.Ok(p.At)) continue;
+            var frame = Airframe.Of(p.Kind);
+            var (at, turn) = FlightView.At(p, before, alpha);
+            if (p.Hovering && p.Above < (frame.Heli is null ? 26f : 42f))
+            {
+                float ceiling = frame.Heli is null ? 26f : 42f;
+                float k = Math.Clamp(1f - p.Above / ceiling, 0f, 1f);
+                if (k <= 0.02f) continue;
+                float radius = (frame.Heli is null ? 170f : 250f) * (0.65f + 0.50f * k);
+                float height = (frame.Heli is null ? 65f : 100f) * (0.50f + 0.60f * k);
+                list.Add(new FlipbookShader.HazeLook(at with { Y = p.Ground - 4f }, radius, height, 0.0044f * k, 0f, 0f));
+            }
+            else if (p.Flying && !p.Hovering && p.Above < 32f && p.Speed > 25f)
+            {
+                float k = Math.Clamp(1f - p.Above / 32f, 0f, 1f) * Math.Clamp((p.Speed - 20f) / 65f, 0.30f, 1.25f);
+                if (k <= 0.02f) continue;
+                var flatVel = new Vector3(p.Velocity.X, 0f, p.Velocity.Z);
+                var back = flatVel.LengthSquared() > 1f ? -Vector3.Normalize(flatVel) : -Vector3.Transform(Vector3.UnitZ, turn) with { Y = 0f };
+                var under = at with { Y = p.Ground - 4f } + back * 55f;
+                list.Add(new FlipbookShader.HazeLook(under, 195f * (0.65f + 0.45f * k), 80f * (0.50f + 0.55f * k), 0.0038f * k, 0f, 0f));
+            }
+        }
+        return [.. list];
+    }
 
     /// <summary>0.33.0: the thin fog low over the nearest hot ground (within 1.5 km).</summary>
     FlipbookShader.HazeLook? Wisps(AirView view)

@@ -28,12 +28,12 @@ public sealed record HeliKit(string Rotor, Vector3 Hub, string TailRotor, Vector
 public static class Heli
 {
     /// <summary>Full key: back, sideways, up, down (m/s; ahead: the craft's top speed); the turn on the spot (rad/s) and how fast that builds up (rad/s^2).</summary>
-    public const double Back = 15, Side = 18, Up = 15, Down = 14, Turn = 1.3, TurnGain = 2.5, TurnBuild = 5;
+    public const double Back = 30, Side = 35, Up = 15, Down = 15, Turn = 1.6, TurnGain = 3.0, TurnBuild = 6;
     /// <summary>The rotor's most pull, and the most of it along and across (g); across grows from the first at a stand to the second at Fast m/s.</summary>
-    public const double Most = 2.0, Along = 0.45, Across = 0.45, AcrossFast = 1.2, Fast = 30, BankRate = 1.8, PitchRate = 1.8, MaxPitch = 0.28;
+    public const double Most = 2.4, Along = 0.85, Across = 0.80, AcrossFast = 1.65, Fast = 35, BankRate = 2.6, PitchRate = 2.6, MaxPitch = 0.34;
     /// <summary>Nobody at the stick: the lift left (g), the sink it ends at (m/s) and the spin (rad/s).</summary>
     public const double Left = 0.5, Fall = 18, Spin = 2.5;
-    const double Gain = 1.2, UpGain = 4.5, AttitudeGain = 3.5, SpinResponse = 5.0;
+    const double Gain = 2.2, UpGain = 5.0, AttitudeGain = 4.2, SpinResponse = 5.5;
 
     /// <summary>One step. <paramref name="above"/> metres over the ground, <paramref name="dip"/>: cyclic pitch (rad, negative nose-down accelerating,
     /// positive nose-up braking flare). <paramref name="unsteady"/> (0..1): subtle hover sway, stronger when damaged. Tilt-coupled thrust, 2nd-order
@@ -63,17 +63,17 @@ public static class Heli
         double size = Math.Sqrt(wantFwd * wantFwd + wantAcross * wantAcross);
         if (size > spare && size > 0) (wantFwd, wantAcross) = (wantFwd * spare / size, wantAcross * spare / size);
 
-        // subtle deterministic hover sway with calm-to-gust swell envelope when unsteady > 0 (0 in pure tests; stronger when damaged)
+        // lively deterministic hover drift & vertical bob with calm-to-gust swell envelope when unsteady > 0 (0 in pure tests; stronger when damaged)
         double gustFwd = 0, gustSide = 0, gustUp = 0;
         if (flown && unsteady > 0 && double.IsFinite(unsteady))
         {
             double u = Math.Clamp(unsteady, 0, 1);
             j.Phase = (j.Phase + dt) % 628.3185307179586;
-            double swell = 0.35 + 0.65 * Math.Pow(0.5 + 0.5 * Math.Sin(Math.Tau * j.Phase / 11.3), 2);
-            double amp = (0.015 + 0.08 * u * u) * swell;
+            double swell = 0.45 + 0.55 * Math.Pow(0.5 + 0.5 * Math.Sin(Math.Tau * j.Phase / 11.3), 2);
+            double amp = (0.065 + 0.16 * u * u) * swell;
             gustFwd = amp * (0.6 * Math.Sin(j.Phase * 1.15) + 0.4 * Math.Sin(j.Phase * 2.4 + 1.1));
             gustSide = amp * (0.6 * Math.Cos(j.Phase * 0.85 + 0.4) + 0.4 * Math.Sin(j.Phase * 2.05));
-            gustUp = amp * 0.45 * Math.Sin(j.Phase * 1.55 + 2.0);
+            gustUp = amp * 0.65 * Math.Sin(j.Phase * 1.55 + 2.0);
         }
 
         // 2nd-order tilt-coupled rotor disc: pitch/bank angular velocity eases toward target spin; pilotless craft lurches into a crash spiral

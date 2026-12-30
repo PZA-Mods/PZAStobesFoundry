@@ -783,11 +783,21 @@ public sealed partial class Planes
                 bool edge = home.X != 0 || home.Z != 0;
                 double heading = aim is { } h && h.X * h.X + h.Z * h.Z > 1e-6 ? Math.Atan2(h.X, h.Z) : p.S.Chi;
                 p.AimNose = !edge && p.HoverWanted && aim is { } e ? (float)Math.Clamp(Math.Atan2(e.Y, Math.Sqrt(e.X * e.X + e.Z * e.Z)), -0.35, 0.35) : 0f;
-                double unsteady = p.Auto ? 0 : 0.15 + 0.85 * (1.0 - Math.Clamp(p.Health / MathF.Max(1f, p.Frame.Health), 0f, 1f));
+                double unsteady = p.Auto ? 0 : 0.25 + 0.75 * (1.0 - Math.Clamp(p.Health / MathF.Max(1f, p.Frame.Health), 0f, 1f));
                 if (p.Frame.Heli is not null)
                 {
                     // the aim help's circling target runs ahead by itself
                     Heli.Step(c, ref p.Jet, ref p.S, new HoverAsk(edge ? 1 : p.Auto ? 0.6 : p.Slide.Z, edge ? 0 : p.Slide.X, p.Auto ? 0 : p.Slide.Y, heading), above, flown, out double dip, dt, unsteady);
+                    if (flown && p.Firing && !p.Auto)
+                    {
+                        // twin 30mm chin cannon recoil: kicks the hovering gunship back along the barrel line and rocks the airframe
+                        var gunWorld = Vector3.Transform(Heli.Dir(p.GunYaw, p.GunPitch), p.Turn);
+                        p.Jet.Vx -= gunWorld.X * 2.4 * dt;
+                        p.Jet.Vz -= gunWorld.Z * 2.4 * dt;
+                        p.Jet.Vy -= gunWorld.Y * 1.5 * dt;
+                        p.Jet.PitchVel += 0.65 * dt;
+                        p.Jet.BankVel += Math.Sin(p.Jet.Phase * 23.0 + p.Shots * 1.7) * 0.75 * dt;
+                    }
                     p.AimNose = p.Auto ? (float)dip : p.AimNose + (float)dip;
                     if (!flown) Counters.Add("plane.rotor_failing");
                 }

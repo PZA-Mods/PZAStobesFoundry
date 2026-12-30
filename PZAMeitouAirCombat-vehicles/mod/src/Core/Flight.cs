@@ -117,7 +117,7 @@ public static class Crafts
     /// carrier fighter's of the time stand to a P-51's in public figures (5,460 kg, 2,000 hp, 29 m^2): heavier and stronger, a bit slower, off a deck as early.</summary>
     public static readonly CraftSpec BloodSpider = new("SF4 Blood Spider", 3900, 26.0, 11.6, 1.55, 7.5, 132.0, power: 1200e3, v0: 38, roll: 2.4, vroll: 75);
     /// <summary>The helicopter: Heli.cs flies it by its top speed alone; the wing figures only stand in where a craft must have some.</summary>
-    public static readonly CraftSpec IronSpider = new("SF24 Iron Spider", 5200, 40.0, 8.2, 1.6, 3.5, 75.0, thrust: 14000.0, roll: 1.8, vroll: 40);
+    public static readonly CraftSpec IronSpider = new("SF24 Iron Spider", 5200, 40.0, 8.2, 1.6, 3.5, 115.0, thrust: 14000.0, roll: 1.8, vroll: 40);
     /// <summary>In Airframe.All's order.</summary>
     public static readonly CraftSpec[] All = [Duster, ScrapHawk, ScrapStallion, StobeRam, OkransLance, DustGnat, Landbat, BeakThingHog, SwampRaptorJet, OldSwampRaptor,
         BeakThingJet, OldBeakThing, BonedogJet, OldBonedog, Leviathan, Skimmer, BloodSpider, IronSpider];
